@@ -77,6 +77,16 @@ flowchart LR
 - `DemoVault::bump_instance_ttl()` succeeded (`3bf5b04ea25138571c744d4d34cb89f7839ac801e71fb0e63917ca165626a0bd`).
 - `RecipientCapPolicy::get_config(vault, 1)` returned `Error(Contract, #2)` (`PolicyError::NotInstalled`), confirming expected fail-closed behavior before smart-account installation.
 
+### Live Testnet Smart-Account + Dual-Rule Policy Verification (`scripts/verify-smart-account-policy.ts`)
+Executed against the deployed v2 contracts using a software-generated P-256 WebAuthn test credential and retained Ed25519 session public key `GASW2RRES4DJTZZMP4NLBDHFCF5IKGHQPRKO5OXNFBZRTYHGZN6MAL7I` (session secret stored exclusively in git-ignored `scripts/testnet-session.secret`, never committed):
+
+- **Deployed Smart Account (`C...`):** [`CDZVZSUALLPJI5E65BC4SPGH3PQZ5URKBPZUMJYZ35MKQ5U62ZFRIKVY`](https://stellar.expert/explorer/testnet/contract/CDZVZSUALLPJI5E65BC4SPGH3PQZ5URKBPZUMJYZ35MKQ5U62ZFRIKVY) (deploy tx: [`1106ece2...`](https://stellar.expert/explorer/testnet/tx/1106ece2009b989b27677a388b053dd61ba032bd60a5508f95f728963f244122))
+- **USDC `CallContract` + `RecipientCapPolicy` Rule (`#1`, `veloce-usdc-cap`):** [`bef2def6...`](https://stellar.expert/explorer/testnet/tx/bef2def6b048b40948cb5e39d3166221d32fd6e33cea7abaf135774c5da2165e) (`valid_until: 6387084`)
+- **Paired `DemoVault` `CallContract` Rule (`#2`, `veloce-vault-exec`):** [`e7b23117...`](https://stellar.expert/explorer/testnet/tx/e7b231178f1e41fc407fbd0c3c6f8903c53e9ce5e81c3c3482796b6a679b9aaa) (`valid_until: 6387084`)
+- **On-chain `RecipientCapPolicy::get_config(CDZVZSUALL..., 1)` read-back:** `usdc_token = CBIELTK6...`, `vault = CBEPEG6K...`, `max_cap = 1000000000` (100 USDC), `spent = 0`, `expiry_ledger = 6387084`.
+
+> Note: This verifies smart-account deployment, dual context-rule attachment, and policy initialization on Stellar Testnet via a software P-256 test credential; browser/hardware passkey ceremonies and live session-signer USDC transfers remain pending.
+
 ### Shared Stellar Testnet Infrastructure (Live)
 | Component | Address / Hash |
 |---|---|
@@ -217,7 +227,7 @@ Note: WebAuthn passkey creation (`createWallet`) requires a browser with WebAuth
 | `DemoVault` Soroban contract & 10 unit tests | **Implemented & verified** | Audited, Clippy-clean, WASM built |
 | `RecipientCapPolicy` Soroban contract & 14 tests | **Implemented & verified** | Includes real `TestSmartAccount::__check_auth` + SAC integration test |
 | OpenZeppelin Channels + Testnet RPC relayer (`/api/veloce/relay`) | **Implemented & build-verified** | Compiled in `next build`; live OpenZeppelin Channels path requires `OZ_RELAYER_API_KEY` |
-| Passkey & dual-rule SDK (`src/sdk/smartAccount.ts`) | **Implemented & typecheck-verified** | Defaults point to deployed v2 contracts; interactive browser E2E not yet executed |
+| Passkey & dual-rule SDK (`src/sdk/smartAccount.ts`) | **Implemented & verified via Testnet script** | Headless Testnet verification (`scripts/verify-smart-account-policy.ts`) deployed smart account `CDZVZSUALL...` and attached both rules + `RecipientCapPolicy`; browser passkey E2E & session USDC transfers remain pending |
 | Hardened contract Testnet deployment | **Deployed & verified on Testnet** | `DemoVault` (`CBEPEG6K...`) initialized & verified; `RecipientCapPolicy` (`CAAXBQ4H...`) deployed & verified |
 | Interactive Frontend UI (`src/app/page.tsx`) | **Planned / minimal shell** | Currently renders a minimal Next.js landing page; full wallet/policy UI not yet built |
 
@@ -225,6 +235,7 @@ Note: WebAuthn passkey creation (`createWallet`) requires a browser with WebAuth
 
 ## G. Useful Links
 - **GitHub Repository:** https://github.com/yashannadate/veloce
+- **Verified Testnet Smart Account (Stellar Expert):** https://stellar.expert/explorer/testnet/contract/CDZVZSUALLPJI5E65BC4SPGH3PQZ5URKBPZUMJYZ35MKQ5U62ZFRIKVY
 - **Deployed `DemoVault` (Stellar Expert Testnet):** https://stellar.expert/explorer/testnet/contract/CBEPEG6KSYKJTULXDQF4DZESHLQXTEMK6B2ZJAQFJIHNX6HDN7T6Q3R4
 - **Deployed `RecipientCapPolicy` (Stellar Expert Testnet):** https://stellar.expert/explorer/testnet/contract/CAAXBQ4HPYEM7EO75IFDHTQHPMZVP52FSYV2NGYDGJKUWGQH2HSBTBFH
 - **Testnet USDC SAC (Stellar Expert):** https://stellar.expert/explorer/testnet/contract/CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA

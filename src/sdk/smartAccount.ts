@@ -4,13 +4,16 @@ import {
   Networks,
   StrKey,
   nativeToScVal,
+  rpc,
   scValToNative,
   xdr,
 } from "@stellar/stellar-sdk";
 import {
+  ContractError,
   IndexedDBStorage,
   LEDGERS_PER_DAY,
   MemoryStorage,
+  SmartAccountErrorCode,
   SmartAccountKit,
   createCallContractContext,
   createDelegatedSigner,
@@ -96,6 +99,93 @@ export interface DualRuleSetupResult {
   vaultRuleTxHash: string;
 }
 
+export type DualRuleFailureStage =
+  | "vault_submission_failed"
+  | "vault_submission_ambiguous"
+  | "vault_rule_id_verification_failed";
+
+export class RuleSubmissionAmbiguousError extends Error {
+  readonly ruleName: string;
+  readonly txHash?: string;
+
+  constructor(params: { ruleName: string; txHash?: string; reason: string }) {
+    super(
+      params.txHash
+        ? `${params.ruleName} submission has ambiguous on-chain status (tx ${params.txHash}): ${params.reason}. Check transaction status and on-chain rules before retrying.`
+        : `${params.ruleName} submission ended with ambiguous on-chain status (no tx hash returned): ${params.reason}. Check on-chain rules before retrying.`
+    );
+    this.name = "RuleSubmissionAmbiguousError";
+    this.ruleName = params.ruleName;
+    this.txHash = params.txHash;
+  }
+}
+
+export class RuleIdVerificationError extends Error {
+  readonly ruleName: string;
+  readonly txHash: string;
+  readonly matchingRuleIds?: number[];
+
+  constructor(params: {
+    ruleName: string;
+    txHash: string;
+    matchingRuleIds?: number[];
+    reason: string;
+  }) {
+    super(
+      `Committed transaction ${params.txHash} for "${params.ruleName}" could not verify a unique rule ID: ${params.reason}`
+    );
+    this.name = "RuleIdVerificationError";
+    this.ruleName = params.ruleName;
+    this.txHash = params.txHash;
+    this.matchingRuleIds = params.matchingRuleIds;
+  }
+}
+
+export class PartialDualRuleSetupError extends Error {
+  readonly smartAccountId: string;
+  readonly usdcRuleId: number;
+  readonly usdcRuleTxHash: string;
+  readonly expiryLedger: number;
+  readonly sessionPublicKey: string;
+  readonly sessionSignerType: "ed25519" | "delegated";
+  readonly failureStage: DualRuleFailureStage;
+  readonly vaultRuleTxHash?: string;
+
+  constructor(params: {
+    smartAccountId: string;
+    usdcRuleId: number;
+    usdcRuleTxHash: string;
+    expiryLedger: number;
+    sessionPublicKey: string;
+    sessionSignerType: "ed25519" | "delegated";
+    failureStage: DualRuleFailureStage;
+    vaultRuleTxHash?: string;
+    cause: unknown;
+  }) {
+    const reason =
+      params.cause instanceof Error ? params.cause.message : String(params.cause);
+    const stageSummary =
+      params.failureStage === "vault_submission_failed"
+        ? `paired DemoVault rule was NOT committed (${reason}). Only USDC rule #${params.usdcRuleId} is active; revoke #${params.usdcRuleId} or install only the missing DemoVault rule.`
+        : params.failureStage === "vault_rule_id_verification_failed"
+          ? `paired DemoVault transaction ${params.vaultRuleTxHash ?? "(unknown)"} COMMITTED, but rule-ID verification failed (${reason}). Do NOT treat this as partial_usdc_only; check on-chain rules first.`
+          : `paired DemoVault submission is AMBIGUOUS (${params.vaultRuleTxHash ? `tx ${params.vaultRuleTxHash}` : "no tx hash"}; ${reason}). Do NOT assume only USDC is installed; verify transaction status and on-chain rules first.`;
+    super(
+      `Dual-rule setup interrupted on ${params.smartAccountId}: USDC RecipientCapPolicy rule #${params.usdcRuleId} committed (tx ${params.usdcRuleTxHash}), and ${stageSummary}`
+    );
+    this.name = "PartialDualRuleSetupError";
+    this.smartAccountId = params.smartAccountId;
+    this.usdcRuleId = params.usdcRuleId;
+    this.usdcRuleTxHash = params.usdcRuleTxHash;
+    this.expiryLedger = params.expiryLedger;
+    this.sessionPublicKey = params.sessionPublicKey;
+    this.sessionSignerType = params.sessionSignerType;
+    this.failureStage = params.failureStage;
+    this.vaultRuleTxHash = params.vaultRuleTxHash;
+    this.cause = params.cause;
+  }
+}
+
 export interface RevokeExecutorRuleParams {
   /** Explicit rule IDs to remove. When omitted, discovers active Veloce session rules. */
   ruleIds?: number[];
@@ -178,6 +268,7 @@ export function createVeloceKit(
     webauthnVerifierAddress: env.webauthnVerifierAddress,
     ed25519VerifierAddress: env.ed25519VerifierAddress,
     relayerUrl: env.relayerUrl,
+    contextRuleProbe: overrides.contextRuleProbe ?? { enabled: true },
     storage,
     rpName: overrides.rpName ?? "Veloce",
     ...overrides,
@@ -247,15 +338,281 @@ function buildSessionSigner(
   return createEd25519Signer(ed25519VerifierAddress, rawPubkey);
 }
 
-function extractCreatedRuleId(tx: {
-  simulationData?: { result?: { retval?: xdr.ScVal } };
-}): number | undefined {
-  const retval = tx.simulationData?.result?.retval;
+function extractRuleIdFromScVal(retval?: xdr.ScVal): number | undefined {
   if (!retval) {
     return undefined;
   }
-  const decoded = scValToNative(retval) as { id?: number } | undefined;
-  return typeof decoded?.id === "number" ? decoded.id : undefined;
+  const decoded = scValToNative(retval) as { id?: unknown } | undefined;
+  if (typeof decoded?.id === "number" && Number.isInteger(decoded.id)) {
+    return decoded.id;
+  }
+  if (
+    typeof decoded?.id === "bigint" &&
+    decoded.id >= 0n &&
+    decoded.id <= BigInt(Number.MAX_SAFE_INTEGER)
+  ) {
+    return Number(decoded.id);
+  }
+  return undefined;
+}
+
+/**
+ * Reads `SmartAccountStorageKey::NextId` directly from the smart account's
+ * Soroban instance storage so enumeration covers `0 .. NextId - 1` without
+ * relying on `smart-account-kit`'s default `maxRuleId = 8` probe cap.
+ */
+export async function readSmartAccountNextRuleId(
+  kit: SmartAccountKit
+): Promise<number | undefined> {
+  if (!kit.isConnected || !kit.contractId) {
+    throw new Error("SmartAccountKit must be connected before reading instance state");
+  }
+  const instance = await kit.rpc.getContractData(
+    kit.contractId,
+    xdr.ScVal.scvLedgerKeyContractInstance()
+  );
+  if (instance.val.type !== "contractData") {
+    return undefined;
+  }
+  const val = instance.val.contractData.val;
+  if (val.type !== "scvContractInstance") {
+    return undefined;
+  }
+  const storageEntries = val.instance.storage ?? [];
+  for (const entry of storageEntries) {
+    const keyNative = scValToNative(entry.key) as unknown;
+    const isNextIdKey =
+      keyNative === "NextId" ||
+      (Array.isArray(keyNative) &&
+        keyNative.length === 1 &&
+        keyNative[0] === "NextId");
+    if (isNextIdKey) {
+      const nextId = scValToNative(entry.val) as unknown;
+      if (typeof nextId === "number" && Number.isInteger(nextId) && nextId >= 0) {
+        return nextId;
+      }
+    }
+  }
+  return undefined;
+}
+
+function isRuleNotFoundError(err: unknown): boolean {
+  if (err instanceof ContractError && err.contractCode === 3000) {
+    return true;
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  return (
+    /ContextRuleNotFound/i.test(msg) ||
+    /Error\(Contract,\s*#3000\)/i.test(msg) ||
+    /Rule \d+ not found/i.test(msg)
+  );
+}
+
+/**
+ * Enumerates ALL active context rules on the connected smart account across
+ * the full allocated ID range `0 .. NextId - 1` (from instance storage),
+ * never stopping at a short `maxRuleId = 8` or 3-miss gap.
+ */
+export async function listAllSmartAccountRules(
+  kit: SmartAccountKit
+): Promise<ContextRule[]> {
+  const probeConfigured =
+    (kit as unknown as { probeRuleIds?: unknown }).probeRuleIds !== undefined;
+  if (!kit.indexer && !probeConfigured) {
+    // Delegate so SDK emits its canonical configuration error if neither exists
+    // and instance NextId probing was deliberately turned off.
+    return kit.rules.list();
+  }
+
+  let nextId: number | undefined;
+  try {
+    nextId = await readSmartAccountNextRuleId(kit);
+  } catch {
+    nextId = undefined;
+  }
+
+  if (nextId !== undefined) {
+    const latestLedger = (await kit.rpc.getLatestLedger()).sequence;
+    const rules: ContextRule[] = [];
+    for (let id = 0; id < nextId; id += 1) {
+      try {
+        const { result: rule } = await kit.rules.get(id);
+        if (
+          rule.valid_until === undefined ||
+          rule.valid_until === null ||
+          rule.valid_until >= latestLedger
+        ) {
+          rules.push(rule);
+        }
+      } catch (err) {
+        if (!isRuleNotFoundError(err)) {
+          throw err;
+        }
+      }
+    }
+    return rules;
+  }
+
+  return kit.rules.list();
+}
+
+async function resolveInstalledRuleId(
+  kit: SmartAccountKit,
+  options: {
+    txHash: string;
+    expectedName: string;
+    expectedContractId: string;
+    expectedPolicyId?: string;
+    sessionPublicKey: string;
+    ed25519VerifierAddress: string;
+    expiryLedger: number;
+  }
+): Promise<number> {
+  // 1. Prefer the committed on-chain returnValue from add_context_rule().
+  // Simulation retval is intentionally NOT treated as authoritative proof.
+  let getTxError: string | undefined;
+  try {
+    const committed = await kit.rpc.getTransaction(options.txHash);
+    if (committed.status === rpc.Api.GetTransactionStatus.FAILED) {
+      throw new RuleIdVerificationError({
+        ruleName: options.expectedName,
+        txHash: options.txHash,
+        reason: "getTransaction reported FAILED status on-chain",
+      });
+    }
+    if (committed.status === rpc.Api.GetTransactionStatus.SUCCESS) {
+      const committedId = extractRuleIdFromScVal(committed.returnValue);
+      if (committedId !== undefined) {
+        return committedId;
+      }
+      getTxError = "getTransaction SUCCESS response had no decodable rule id returnValue";
+    } else {
+      getTxError = `getTransaction returned status ${committed.status}`;
+    }
+  } catch (err) {
+    if (err instanceof RuleIdVerificationError) {
+      throw err;
+    }
+    getTxError = err instanceof Error ? err.message : String(err);
+  }
+
+  // 2. Fall back strictly to full on-chain rule enumeration (never count() - 1 or simulation).
+  let activeRules: ContextRule[];
+  try {
+    activeRules = await listAllSmartAccountRules(kit);
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    throw new RuleIdVerificationError({
+      ruleName: options.expectedName,
+      txHash: options.txHash,
+      reason: `rule-ID verification is unavailable (${getTxError ?? "committed returnValue unavailable"}; on-chain enumeration failed: ${reason})`,
+    });
+  }
+
+  const matches = activeRules.filter(
+    (rule) =>
+      rule.name === options.expectedName &&
+      rule.context_type.tag === "CallContract" &&
+      rule.context_type.values[0] === options.expectedContractId &&
+      rule.valid_until === options.expiryLedger &&
+      (options.expectedPolicyId
+        ? rule.policies.includes(options.expectedPolicyId)
+        : rule.policies.length === 0) &&
+      ruleMatchesSession(
+        rule,
+        options.sessionPublicKey,
+        options.ed25519VerifierAddress
+      )
+  );
+
+  if (matches.length === 1) {
+    return matches[0].id;
+  }
+
+  if (matches.length > 1) {
+    const matchingRuleIds = matches.map((r) => r.id);
+    throw new RuleIdVerificationError({
+      ruleName: options.expectedName,
+      txHash: options.txHash,
+      matchingRuleIds,
+      reason: `ambiguous on-chain enumeration found ${matches.length} matching rules [${matchingRuleIds.join(", ")}]`,
+    });
+  }
+
+  throw new RuleIdVerificationError({
+    ruleName: options.expectedName,
+    txHash: options.txHash,
+    reason: `no matching active rule found on-chain (${getTxError ?? "committed returnValue unavailable"})`,
+  });
+}
+
+const PRE_SUBMIT_FAILURE_CODES = new Set<SmartAccountErrorCode>([
+  SmartAccountErrorCode.INVALID_CONFIG,
+  SmartAccountErrorCode.MISSING_CONFIG,
+  SmartAccountErrorCode.WALLET_NOT_CONNECTED,
+  SmartAccountErrorCode.CREDENTIAL_NOT_FOUND,
+  SmartAccountErrorCode.WEBAUTHN_AUTHENTICATION_FAILED,
+  SmartAccountErrorCode.WEBAUTHN_CANCELLED,
+  SmartAccountErrorCode.WEBAUTHN_NOT_SUPPORTED,
+  SmartAccountErrorCode.TRANSACTION_SIMULATION_FAILED,
+  SmartAccountErrorCode.SIGNER_NOT_FOUND,
+  SmartAccountErrorCode.SIGNER_INVALID,
+  SmartAccountErrorCode.POLICY_NOT_FOUND,
+  SmartAccountErrorCode.INVALID_ADDRESS,
+  SmartAccountErrorCode.INVALID_AMOUNT,
+  SmartAccountErrorCode.INVALID_INPUT,
+  SmartAccountErrorCode.SESSION_EXPIRED,
+  SmartAccountErrorCode.SESSION_INVALID,
+  SmartAccountErrorCode.CONTRACT_ERROR,
+]);
+
+async function resolveSubmittedRuleTxHash(
+  kit: SmartAccountKit,
+  result: TransactionResult,
+  ruleName: string
+): Promise<string> {
+  if (result.success) {
+    return result.hash;
+  }
+
+  const msg = `[${result.error.code}] ${result.error.message}`;
+  if (result.hash) {
+    try {
+      const txInfo = await kit.rpc.getTransaction(result.hash);
+      if (txInfo.status === rpc.Api.GetTransactionStatus.SUCCESS) {
+        return result.hash;
+      }
+      if (txInfo.status === rpc.Api.GetTransactionStatus.FAILED) {
+        throw new Error(`${ruleName} failed on-chain (tx ${result.hash}): ${msg}`);
+      }
+    } catch (lookupErr) {
+      if (
+        lookupErr instanceof Error &&
+        lookupErr.message.startsWith(`${ruleName} failed on-chain`)
+      ) {
+        throw lookupErr;
+      }
+    }
+    throw new RuleSubmissionAmbiguousError({
+      ruleName,
+      txHash: result.hash,
+      reason: msg,
+    });
+  }
+
+  if (
+    PRE_SUBMIT_FAILURE_CODES.has(result.error.code) ||
+    /No simulation data or auth entries/i.test(result.error.message) ||
+    /Simulation failed/i.test(result.error.message) ||
+    /Re-simulation failed/i.test(result.error.message)
+  ) {
+    throw new Error(`${ruleName} failed before submission ${msg}`);
+  }
+
+  throw new RuleSubmissionAmbiguousError({
+    ruleName,
+    reason: msg,
+  });
 }
 
 function assertTxSuccess(result: TransactionResult, label: string): string {
@@ -303,37 +660,35 @@ export async function createWallet(
 }
 
 /**
- * Configures both bounded session rules in one passkey-authorized flow:
- * 1) `CallContract(USDC_SAC)` with `RecipientCapPolicy` pinned to `DEMO_VAULT_ID`,
- *    `max_cap`, and `expiry_ledger = currentLedger + 17280`.
- * 2) `CallContract(DEMO_VAULT_ID)` for the same session signer bounded by `expiry_ledger`.
+ * Submits only the `CallContract(USDC_SAC)` + `RecipientCapPolicy` context-rule
+ * transaction and returns its committed transaction hash (separated from rule-ID verification).
  */
-export async function setupExecutorDualRules(
+export async function submitUsdcPolicyRule(
   kit: SmartAccountKit,
-  params: SetupExecutorDualRulesParams,
+  params: {
+    sessionPublicKey: string;
+    sessionSignerType?: "ed25519" | "delegated";
+    maxCapStroops: bigint | number;
+    expiryLedger: number;
+  },
   envOverrides: Partial<VeloceEnvironmentConfig> = {}
-): Promise<DualRuleSetupResult> {
+): Promise<{ usdcRuleTxHash: string }> {
   if (!kit.isConnected || !kit.contractId) {
     throw new Error("SmartAccountKit must be connected before configuring rules");
   }
 
   const env = getVeloceEnvConfig(envOverrides);
-  const latestLedger = await kit.rpc.getLatestLedger();
-  const ttlLedgers = params.ttlLedgers ?? DEFAULT_RULE_TTL_LEDGERS;
-  const expiryLedger = latestLedger.sequence + ttlLedgers;
-
   const sessionSigner = buildSessionSigner(
     params.sessionPublicKey,
     params.sessionSignerType ?? "ed25519",
     env.ed25519VerifierAddress
   );
 
-  // Rule A: CallContract(USDC_SAC) + RecipientCapPolicy
   const recipientCapParamsScVal = encodeRecipientCapParams({
     usdcToken: env.usdcTokenId,
     vault: env.demoVaultId,
     maxCapStroops: params.maxCapStroops,
-    expiryLedger,
+    expiryLedger: params.expiryLedger,
   });
 
   const usdcPolicies = new Map<string, xdr.ScVal>([
@@ -345,39 +700,252 @@ export async function setupExecutorDualRules(
     VELOCE_USDC_RULE_NAME,
     [sessionSigner],
     usdcPolicies,
-    expiryLedger
+    params.expiryLedger
   );
   const usdcRuleSubmit = await kit.signAndSubmitAdmin(usdcRuleTx);
-  const usdcRuleTxHash = assertTxSuccess(
+  const usdcRuleTxHash = await resolveSubmittedRuleTxHash(
+    kit,
     usdcRuleSubmit,
     "Attach USDC RecipientCapPolicy rule"
   );
-  const usdcRuleId =
-    extractCreatedRuleId(usdcRuleTx) ?? (await kit.rules.count()) - 1;
+  return { usdcRuleTxHash };
+}
 
-  // Rule B: CallContract(DEMO_VAULT_ID) bounded by the same expiry_ledger
+/**
+ * Resolves the on-chain rule ID for an already-submitted USDC RecipientCapPolicy tx.
+ */
+export async function resolveUsdcPolicyRuleId(
+  kit: SmartAccountKit,
+  params: {
+    txHash: string;
+    sessionPublicKey: string;
+    expiryLedger: number;
+  },
+  envOverrides: Partial<VeloceEnvironmentConfig> = {}
+): Promise<number> {
+  const env = getVeloceEnvConfig(envOverrides);
+  return resolveInstalledRuleId(kit, {
+    txHash: params.txHash,
+    expectedName: VELOCE_USDC_RULE_NAME,
+    expectedContractId: env.usdcTokenId,
+    expectedPolicyId: env.recipientPolicyId,
+    sessionPublicKey: params.sessionPublicKey,
+    ed25519VerifierAddress: env.ed25519VerifierAddress,
+    expiryLedger: params.expiryLedger,
+  });
+}
+
+/**
+ * Submits only the paired `CallContract(DEMO_VAULT_ID)` execution rule transaction
+ * and returns its transaction hash immediately upon submission success.
+ */
+export async function submitDemoVaultRule(
+  kit: SmartAccountKit,
+  params: {
+    sessionPublicKey: string;
+    sessionSignerType?: "ed25519" | "delegated";
+    expiryLedger: number;
+  },
+  envOverrides: Partial<VeloceEnvironmentConfig> = {}
+): Promise<{ vaultRuleTxHash: string }> {
+  if (!kit.isConnected || !kit.contractId) {
+    throw new Error("SmartAccountKit must be connected before configuring rules");
+  }
+
+  const env = getVeloceEnvConfig(envOverrides);
+  const sessionSigner = buildSessionSigner(
+    params.sessionPublicKey,
+    params.sessionSignerType ?? "ed25519",
+    env.ed25519VerifierAddress
+  );
+
   const vaultRuleTx = await kit.rules.add(
     createCallContractContext(env.demoVaultId),
     VELOCE_VAULT_RULE_NAME,
     [sessionSigner],
     new Map(),
-    expiryLedger
+    params.expiryLedger
   );
   const vaultRuleSubmit = await kit.signAndSubmitAdmin(vaultRuleTx);
-  const vaultRuleTxHash = assertTxSuccess(
+  const vaultRuleTxHash = await resolveSubmittedRuleTxHash(
+    kit,
     vaultRuleSubmit,
     "Attach DemoVault execution rule"
   );
-  const vaultRuleId =
-    extractCreatedRuleId(vaultRuleTx) ?? (await kit.rules.count()) - 1;
+  return { vaultRuleTxHash };
+}
 
-  return {
-    usdcRuleId,
-    vaultRuleId,
-    expiryLedger,
-    usdcRuleTxHash,
-    vaultRuleTxHash,
-  };
+/**
+ * Resolves the on-chain rule ID for an already-submitted DemoVault rule tx.
+ */
+export async function resolveDemoVaultRuleId(
+  kit: SmartAccountKit,
+  params: {
+    txHash: string;
+    sessionPublicKey: string;
+    expiryLedger: number;
+  },
+  envOverrides: Partial<VeloceEnvironmentConfig> = {}
+): Promise<number> {
+  const env = getVeloceEnvConfig(envOverrides);
+  return resolveInstalledRuleId(kit, {
+    txHash: params.txHash,
+    expectedName: VELOCE_VAULT_RULE_NAME,
+    expectedContractId: env.demoVaultId,
+    sessionPublicKey: params.sessionPublicKey,
+    ed25519VerifierAddress: env.ed25519VerifierAddress,
+    expiryLedger: params.expiryLedger,
+  });
+}
+
+/**
+ * Installs only the paired `CallContract(DEMO_VAULT_ID)` execution rule for an
+ * existing session signer and `expiryLedger` (separating submission from rule-ID verification).
+ */
+export async function installDemoVaultRule(
+  kit: SmartAccountKit,
+  params: {
+    sessionPublicKey: string;
+    sessionSignerType?: "ed25519" | "delegated";
+    expiryLedger: number;
+  },
+  envOverrides: Partial<VeloceEnvironmentConfig> = {}
+): Promise<{ vaultRuleId: number; vaultRuleTxHash: string }> {
+  const { vaultRuleTxHash } = await submitDemoVaultRule(
+    kit,
+    params,
+    envOverrides
+  );
+  const vaultRuleId = await resolveDemoVaultRuleId(
+    kit,
+    {
+      txHash: vaultRuleTxHash,
+      sessionPublicKey: params.sessionPublicKey,
+      expiryLedger: params.expiryLedger,
+    },
+    envOverrides
+  );
+
+  return { vaultRuleId, vaultRuleTxHash };
+}
+
+/**
+ * Configures both bounded session rules in two sequential authenticated transactions:
+ * 1) `CallContract(USDC_SAC)` with `RecipientCapPolicy` pinned to `DEMO_VAULT_ID`,
+ *    `max_cap`, and `expiry_ledger = currentLedger + ttlLedgers`.
+ * 2) `CallContract(DEMO_VAULT_ID)` for the same session signer bounded by `expiry_ledger`.
+ *
+ * Fail-closed expiry semantics: OpenZeppelin `stellar-accounts` accepts a rule at
+ * `current_ledger <= valid_until`, whereas `RecipientCapPolicy` rejects at
+ * `current_ledger >= expiry_ledger` (closing one ledger earlier).
+ *
+ * Throws `PartialDualRuleSetupError` distinguishing definite non-commit vs ambiguous
+ * DemoVault submission vs committed DemoVault tx with failed rule-ID resolution.
+ */
+export async function setupExecutorDualRules(
+  kit: SmartAccountKit,
+  params: SetupExecutorDualRulesParams,
+  envOverrides: Partial<VeloceEnvironmentConfig> = {}
+): Promise<DualRuleSetupResult> {
+  if (!kit.isConnected || !kit.contractId) {
+    throw new Error("SmartAccountKit must be connected before configuring rules");
+  }
+
+  const latestLedger = await kit.rpc.getLatestLedger();
+  const ttlLedgers = params.ttlLedgers ?? DEFAULT_RULE_TTL_LEDGERS;
+  const expiryLedger = latestLedger.sequence + ttlLedgers;
+  const signerType = params.sessionSignerType ?? "ed25519";
+
+  // Rule A: submit then resolve committed rule ID
+  const { usdcRuleTxHash } = await submitUsdcPolicyRule(
+    kit,
+    {
+      sessionPublicKey: params.sessionPublicKey,
+      sessionSignerType: signerType,
+      maxCapStroops: params.maxCapStroops,
+      expiryLedger,
+    },
+    envOverrides
+  );
+  const usdcRuleId = await resolveUsdcPolicyRuleId(
+    kit,
+    {
+      txHash: usdcRuleTxHash,
+      sessionPublicKey: params.sessionPublicKey,
+      expiryLedger,
+    },
+    envOverrides
+  );
+
+  // Rule B: submit first, then resolve committed rule ID separately.
+  let vaultRuleTxHash: string | undefined;
+  try {
+    ({ vaultRuleTxHash } = await submitDemoVaultRule(
+      kit,
+      {
+        sessionPublicKey: params.sessionPublicKey,
+        sessionSignerType: signerType,
+        expiryLedger,
+      },
+      envOverrides
+    ));
+  } catch (cause) {
+    if (cause instanceof RuleSubmissionAmbiguousError) {
+      throw new PartialDualRuleSetupError({
+        smartAccountId: kit.contractId,
+        usdcRuleId,
+        usdcRuleTxHash,
+        expiryLedger,
+        sessionPublicKey: params.sessionPublicKey,
+        sessionSignerType: signerType,
+        failureStage: "vault_submission_ambiguous",
+        vaultRuleTxHash: cause.txHash,
+        cause,
+      });
+    }
+    throw new PartialDualRuleSetupError({
+      smartAccountId: kit.contractId,
+      usdcRuleId,
+      usdcRuleTxHash,
+      expiryLedger,
+      sessionPublicKey: params.sessionPublicKey,
+      sessionSignerType: signerType,
+      failureStage: "vault_submission_failed",
+      cause,
+    });
+  }
+
+  try {
+    const vaultRuleId = await resolveDemoVaultRuleId(
+      kit,
+      {
+        txHash: vaultRuleTxHash,
+        sessionPublicKey: params.sessionPublicKey,
+        expiryLedger,
+      },
+      envOverrides
+    );
+
+    return {
+      usdcRuleId,
+      vaultRuleId,
+      expiryLedger,
+      usdcRuleTxHash,
+      vaultRuleTxHash,
+    };
+  } catch (cause) {
+    throw new PartialDualRuleSetupError({
+      smartAccountId: kit.contractId,
+      usdcRuleId,
+      usdcRuleTxHash,
+      expiryLedger,
+      sessionPublicKey: params.sessionPublicKey,
+      sessionSignerType: signerType,
+      failureStage: "vault_rule_id_verification_failed",
+      vaultRuleTxHash,
+      cause,
+    });
+  }
 }
 
 function ruleMatchesSession(
@@ -435,7 +1003,7 @@ export async function revokeExecutorRule(
   let targetRuleIds = params.ruleIds;
 
   if (!targetRuleIds) {
-    const activeRules = await kit.rules.list();
+    const activeRules = await listAllSmartAccountRules(kit);
     targetRuleIds = activeRules
       .filter((rule) =>
         ruleMatchesSession(

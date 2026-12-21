@@ -5,6 +5,7 @@ import {
   PluginTransportError,
 } from "@openzeppelin/relayer-plugin-channels";
 import {
+  Address,
   FeeBumpTransaction,
   Keypair,
   Networks,
@@ -33,6 +34,154 @@ const DEFAULT_NETWORK_PASSPHRASE = Networks.TESTNET;
  */
 const DEFAULT_ELEVATED_RESOURCE_FEE_CAP_STROOPS = 20_000_000n;
 const FALLBACK_BASE_FEE_STROOPS = "1000000";
+const DEFAULT_SMART_ACCOUNT_WASM_HASH =
+  "203e2970d9fed24fb5fca2e0aeebb3c1e4648b76dd6601567178e6474c9fec6f";
+const DEFAULT_USDC_SAC_ID =
+  "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
+const DEFAULT_DEMO_VAULT_ID =
+  "CBEPEG6KSYKJTULXDQF4DZESHLQXTEMK6B2ZJAQFJIHNX6HDN7T6Q3R4";
+const DEFAULT_RECIPIENT_POLICY_ID =
+  "CAAXBQ4HPYEM7EO75IFDHTQHPMZVP52FSYV2NGYDGJKUWGQH2HSBTBFH";
+
+function sanitizeRelayString(text: string): string {
+  let out = text.replace(/\bS[A-Z2-7]{55}\b/g, "[REDACTED_STELLAR_SECRET]");
+  for (const secret of [
+    process.env.OZ_RELAYER_API_KEY?.trim(),
+    process.env.RELAYER_FALLBACK_SECRET?.trim(),
+  ]) {
+    if (secret && secret.length >= 6 && out.includes(secret)) {
+      out = out.split(secret).join("[REDACTED]");
+    }
+  }
+  return out;
+}
+
+function getAllowedVeloceScope() {
+  const smartAccountWasmHash = (
+    process.env.NEXT_PUBLIC_SMART_ACCOUNT_WASM_HASH?.trim() ||
+    DEFAULT_SMART_ACCOUNT_WASM_HASH
+  ).toLowerCase();
+  const staticContracts = new Set(
+    [
+      process.env.USDC_SAC_ID?.trim() ||
+        process.env.NEXT_PUBLIC_USDC_SAC_ID?.trim() ||
+        DEFAULT_USDC_SAC_ID,
+      process.env.DEMO_VAULT_CONTRACT_ID?.trim() ||
+        process.env.NEXT_PUBLIC_DEMO_VAULT_CONTRACT_ID?.trim() ||
+        DEFAULT_DEMO_VAULT_ID,
+      process.env.RECIPIENT_POLICY_CONTRACT_ID?.trim() ||
+        process.env.NEXT_PUBLIC_RECIPIENT_POLICY_CONTRACT_ID?.trim() ||
+        DEFAULT_RECIPIENT_POLICY_ID,
+    ].filter(Boolean)
+  );
+  return { smartAccountWasmHash, staticContracts };
+}
+
+async function assertAllowedHostFunction(
+  hostFunc: xdr.HostFunction,
+  rpc: RpcServer
+): Promise<void> {
+  const { smartAccountWasmHash, staticContracts } = getAllowedVeloceScope();
+
+  if (
+    hostFunc.type === "hostFunctionTypeCreateContract" ||
+    hostFunc.type === "hostFunctionTypeCreateContractV2"
+  ) {
+    const executable =
+      hostFunc.type === "hostFunctionTypeCreateContractV2"
+        ? hostFunc.createContractV2.executable
+        : hostFunc.createContract.executable;
+    if (executable.type !== "contractExecutableWasm") {
+      throw new RelayHttpError(
+        "Unsupported contract executable type for relay",
+        403,
+        "FORBIDDEN_CONTRACT"
+      );
+    }
+    const wasmHash = Buffer.from(executable.wasmHash.toBytes()).toString("hex");
+    if (wasmHash.toLowerCase() !== smartAccountWasmHash) {
+      throw new RelayHttpError(
+        `Relayer only deploys pinned smart-account WASM (${smartAccountWasmHash}), got ${wasmHash}`,
+        403,
+        "FORBIDDEN_CONTRACT"
+      );
+    }
+    return;
+  }
+
+  if (hostFunc.type === "hostFunctionTypeInvokeContract") {
+    const target = Address.fromScAddress(
+      hostFunc.invokeContract.contractAddress
+    ).toString();
+    if (staticContracts.has(target)) {
+      return;
+    }
+
+    // Also allow invocations against verified Veloce smart accounts (v0.7.3 WASM hash).
+    try {
+      const instance = await rpc.getContractData(
+        target,
+        xdr.ScVal.scvLedgerKeyContractInstance()
+      );
+      if (instance.val.type === "contractData") {
+        const val = instance.val.contractData.val;
+        if (
+          val.type === "scvContractInstance" &&
+          val.instance.executable.type === "contractExecutableWasm"
+        ) {
+          const actualHash = Buffer.from(
+            val.instance.executable.wasmHash.toBytes()
+          )
+            .toString("hex")
+            .toLowerCase();
+          if (actualHash === smartAccountWasmHash) {
+            return;
+          }
+        }
+      }
+    } catch {
+      // Fall through to rejection below.
+    }
+
+    throw new RelayHttpError(
+      `Contract ${target} is not in Veloce's allowed Testnet relay scope`,
+      403,
+      "FORBIDDEN_CONTRACT"
+    );
+  }
+
+  throw new RelayHttpError(
+    `Unsupported Soroban host function type "${hostFunc.type}" for relay`,
+    403,
+    "FORBIDDEN_OPERATION"
+  );
+}
+
+async function validateRelayPayloadScope(
+  body: RelayRequestBody,
+  rpc: RpcServer,
+  networkPassphrase: string
+): Promise<void> {
+  if (body.mode === "func") {
+    const { hostFunc } = decodeFuncAndAuth(body.func, body.auth);
+    await assertAllowedHostFunction(hostFunc, rpc);
+    return;
+  }
+
+  const tx = decodeTransactionXdr(body.xdr, networkPassphrase);
+  const innerOps =
+    tx instanceof FeeBumpTransaction
+      ? tx.innerTransaction.operations
+      : tx.operations;
+  if (innerOps.length !== 1 || innerOps[0].type !== "invokeHostFunction") {
+    throw new RelayHttpError(
+      "Relayed XDR must contain exactly one Soroban invokeHostFunction operation",
+      403,
+      "FORBIDDEN_OPERATION"
+    );
+  }
+  await assertAllowedHostFunction(innerOps[0].func, rpc);
+}
 
 type RelayRequestBody =
   | { mode: "func"; func: string; auth: string[] }
@@ -258,17 +407,15 @@ async function submitViaOpenZeppelinChannels(
     };
   }
 
-  // If func+auth exceeds default channel simulation heuristics, verify simulation
-  // fits our elevated smart-account cap before submitting.
+  // Probe Soroban simulation read-only if a funded account is available (never triggers Friendbot).
   if (body.mode === "func") {
     const { hostFunc, authEntries } = decodeFuncAndAuth(body.func, body.auth);
-    const simSource = await ensureFriendbotFunded(
-      rpc,
-      Keypair.fromPublicKey(
-        process.env.DEPLOYER_PUBLIC_KEY?.trim() ||
-          "GDEIELNS56WCPXUXL2OLMRSHDCLXGQEKL4BN365S5M6KNIZ2Q7FMMUCN"
-      ).publicKey()
-    ).catch(() => null);
+    const simAddr =
+      process.env.DEPLOYER_PUBLIC_KEY?.trim() ||
+      "GDEIELNS56WCPXUXL2OLMRSHDCLXGQEKL4BN365S5M6KNIZ2Q7FMMUCN";
+    const simSource = await rpc
+      .getAccount(Keypair.fromPublicKey(simAddr).publicKey())
+      .catch(() => null);
 
     if (simSource) {
       const probeTx = new TransactionBuilder(simSource, {
@@ -499,6 +646,7 @@ export async function POST(request: NextRequest) {
     const rpc = new RpcServer(getRpcUrl());
     const networkPassphrase = getNetworkPassphrase();
     const resourceFeeCap = getElevatedResourceFeeCap();
+    await validateRelayPayloadScope(parsedBody, rpc, networkPassphrase);
 
     const ozApiKey = process.env.OZ_RELAYER_API_KEY?.trim();
     if (ozApiKey) {
@@ -534,9 +682,12 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         {
           success: false,
-          error: error.message,
+          error: sanitizeRelayString(error.message),
           errorCode: error.errorCode,
-          details: error.details,
+          details:
+            typeof error.details === "string"
+              ? sanitizeRelayString(error.details)
+              : error.details,
         },
         { status: error.status }
       );
@@ -545,7 +696,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         {
           success: false,
-          error: error.message,
+          error: sanitizeRelayString(error.message),
           errorCode: error.errorDetails?.code ?? "ONCHAIN_FAILED",
           details: error.errorDetails?.details,
         },
@@ -556,7 +707,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         {
           success: false,
-          error: error.message,
+          error: sanitizeRelayString(error.message),
           errorCode: "POOL_CAPACITY",
         },
         { status: error.statusCode || 502 }
@@ -566,7 +717,9 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(
       {
         success: false,
-        error: error instanceof Error ? error.message : "Relayer request failed",
+        error: sanitizeRelayString(
+          error instanceof Error ? error.message : "Relayer request failed"
+        ),
         errorCode: "ONCHAIN_FAILED",
       },
       { status: 500 }
