@@ -8,14 +8,17 @@ Built for **Stellar Hacks: Full Orbit — 2026 Year in Review Hackathon**.
 
 ## A. Project Overview
 
-### What Veloce Does
-Veloce enables users to create a non-custodial Soroban smart account (`C...`) secured by a browser WebAuthn passkey (`secp256r1`) and delegate tightly scoped, temporary execution authority to a session signer without ever exposing custody or unlimited token approvals.
+### What Veloce Does & Target Audience
+**Veloce** is designed as a unified Stellar deposit & action orchestration SDK (`@veloce/stellar` | `<VeloceModal />`) for **Stellar dApp builders and Web2/Web3 users**—combining zero-XLM passkey smart accounts (`C...`), multi-rail funding (`CCTP V2` + `SEP-24`/`SEP-45`), and custom on-chain `RecipientCapPolicy` guardrails.
+
+On-chain, users create a non-custodial Soroban smart account (`C...`) secured by a WebAuthn passkey (`secp256r1`) and delegate tightly scoped, temporary execution authority to a session signer without ever exposing custody or unlimited token approvals.
 
 ### The Problem It Solves
 Traditional delegated execution and smart-wallet sessions often rely on broad token `approve()` allowances or unrestricted session keys. If a session signer or automation agent is compromised, attackers can drain funds to arbitrary recipients, call `approve`/`transfer_from` to persist access, or execute indefinitely.
 
 ### Who It Is Designed For
-- **Everyday Web3 users** onboarding with biometric passkeys and gasless fee sponsorship instead of seed phrases.
+- **Stellar dApp builders** embedding one-click passkey accounts and policy-bounded session deposits (`@veloce/stellar` / planned `<VeloceModal />`).
+- **Everyday Web2/Web3 users** onboarding with biometric passkeys and zero-XLM gasless fee sponsorship instead of seed phrases.
 - **Automated vaults, recurring deposits, and AI/session executors** that need strict on-chain guarantees on *where* funds can go, *how much* can move cumulatively, and *when* authority expires.
 
 ### How the Architecture Works
@@ -60,16 +63,17 @@ flowchart LR
 
 ## C. Stellar Testnet Deployment Details
 
-### Finalized Hardened Contracts (Live on Stellar Testnet)
+### Deployed Testnet Contracts (Hardened v2 — Live on Stellar Testnet)
 
 - **Deployer & `DemoVault` Admin:** `GDEIELNS56WCPXUXL2OLMRSHDCLXGQEKL4BN365S5M6KNIZ2Q7FMMUCN`
+- **USDC SAC:** [`CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA`](https://stellar.expert/explorer/testnet/contract/CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA)
 
-| Component | Contract ID | Optimized Size & SHA-256 WASM Hash | Verified Testnet Transactions |
+| Component | Contract ID | Optimized Size & WASM SHA-256 Hash | Verified Testnet Transactions |
 |---|---|---|---|
 | `DemoVault` (`demo_vault.wasm`) | [`CBEPEG6KSYKJTULXDQF4DZESHLQXTEMK6B2ZJAQFJIHNX6HDN7T6Q3R4`](https://stellar.expert/explorer/testnet/contract/CBEPEG6KSYKJTULXDQF4DZESHLQXTEMK6B2ZJAQFJIHNX6HDN7T6Q3R4) | 5,488 bytes (`247d740ca75f4d9c40d73cb6aead6e43ac84bad6b673e49c26a03b6f61c1618e`) | Deploy: [`a67930a8...`](https://stellar.expert/explorer/testnet/tx/a67930a8049f065652b487f095fdd6491a03740dec73c0bf9b3fe9395ef0cdfb) · Init: [`98ec8338...`](https://stellar.expert/explorer/testnet/tx/98ec8338a73d48591f1e1e07949cb364a3daddcaa8a243806328038f3d02beec) · TTL Bump: [`3bf5b04e...`](https://stellar.expert/explorer/testnet/tx/3bf5b04ea25138571c744d4d34cb89f7839ac801e71fb0e63917ca165626a0bd) |
 | `RecipientCapPolicy` (`recipient_policy.wasm`) | [`CAAXBQ4HPYEM7EO75IFDHTQHPMZVP52FSYV2NGYDGJKUWGQH2HSBTBFH`](https://stellar.expert/explorer/testnet/contract/CAAXBQ4HPYEM7EO75IFDHTQHPMZVP52FSYV2NGYDGJKUWGQH2HSBTBFH) | 13,397 bytes (`6891eb4af77f4093b44f60d85b5d7e251a62cc3568d17b51a67a1f01e2f8b191`) | Upload: [`e85c07b5...`](https://stellar.expert/explorer/testnet/tx/e85c07b5cf49713ca6e41b53ff8f6be59fafaba90bccfc768bb56865e0d655c0) · Deploy: [`3e4bb9b0...`](https://stellar.expert/explorer/testnet/tx/3e4bb9b0b5b168fe19a87d1166f6faf9245899ccdad72ce01380c80f12c45350) |
 
-**Verified On-Chain Calls:**
+**Verified On-Chain Contract Calls:**
 - `DemoVault::init(admin, usdc_token)` emitted `VaultInitialized` (`98ec8338a73d48591f1e1e07949cb364a3daddcaa8a243806328038f3d02beec`).
 - `DemoVault::admin()` returned `"GDEIELNS56WCPXUXL2OLMRSHDCLXGQEKL4BN365S5M6KNIZ2Q7FMMUCN"`.
 - `DemoVault::usdc_token()` returned `"CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA"`.
@@ -77,15 +81,22 @@ flowchart LR
 - `DemoVault::bump_instance_ttl()` succeeded (`3bf5b04ea25138571c744d4d34cb89f7839ac801e71fb0e63917ca165626a0bd`).
 - `RecipientCapPolicy::get_config(vault, 1)` returned `Error(Contract, #2)` (`PolicyError::NotInstalled`), confirming expected fail-closed behavior before smart-account installation.
 
-### Live Testnet Smart-Account + Dual-Rule Policy Verification (`scripts/verify-smart-account-policy.ts`)
-Executed against the deployed v2 contracts using a software-generated P-256 WebAuthn test credential and retained Ed25519 session public key `GASW2RRES4DJTZZMP4NLBDHFCF5IKGHQPRKO5OXNFBZRTYHGZN6MAL7I` (session secret stored exclusively in git-ignored `scripts/testnet-session.secret`, never committed):
+### Verified Testnet Smart-Account & Policy Enforcement Table
+Executed end-to-end across Phase 1 ([`scripts/verify-smart-account-policy.ts`](scripts/verify-smart-account-policy.ts)) and Phase 2 ([`scripts/testnet-session-enforcement.ts`](scripts/testnet-session-enforcement.ts)) against the deployed v2 contracts using a software-generated P-256 WebAuthn test credential and Ed25519 session signer `GASW2RRES4DJTZZMP4NLBDHFCF5IKGHQPRKO5OXNFBZRTYHGZN6MAL7I` (secrets stored exclusively in git-ignored `scripts/testnet-session.secret`, never committed):
 
-- **Deployed Smart Account (`C...`):** [`CDZVZSUALLPJI5E65BC4SPGH3PQZ5URKBPZUMJYZ35MKQ5U62ZFRIKVY`](https://stellar.expert/explorer/testnet/contract/CDZVZSUALLPJI5E65BC4SPGH3PQZ5URKBPZUMJYZ35MKQ5U62ZFRIKVY) (deploy tx: [`1106ece2...`](https://stellar.expert/explorer/testnet/tx/1106ece2009b989b27677a388b053dd61ba032bd60a5508f95f728963f244122))
-- **USDC `CallContract` + `RecipientCapPolicy` Rule (`#1`, `veloce-usdc-cap`):** [`bef2def6...`](https://stellar.expert/explorer/testnet/tx/bef2def6b048b40948cb5e39d3166221d32fd6e33cea7abaf135774c5da2165e) (`valid_until: 6387084`)
-- **Paired `DemoVault` `CallContract` Rule (`#2`, `veloce-vault-exec`):** [`e7b23117...`](https://stellar.expert/explorer/testnet/tx/e7b231178f1e41fc407fbd0c3c6f8903c53e9ce5e81c3c3482796b6a679b9aaa) (`valid_until: 6387084`)
-- **On-chain `RecipientCapPolicy::get_config(CDZVZSUALL..., 1)` read-back:** `usdc_token = CBIELTK6...`, `vault = CBEPEG6K...`, `max_cap = 1000000000` (100 USDC), `spent = 0`, `expiry_ledger = 6387084`.
+- **Smart Account (`C...`):** [`CDZVZSUALLPJI5E65BC4SPGH3PQZ5URKBPZUMJYZ35MKQ5U62ZFRIKVY`](https://stellar.expert/explorer/testnet/contract/CDZVZSUALLPJI5E65BC4SPGH3PQZ5URKBPZUMJYZ35MKQ5U62ZFRIKVY)
 
-> Note: This verifies smart-account deployment, dual context-rule attachment, and policy initialization on Stellar Testnet via a software P-256 test credential; browser/hardware passkey ceremonies and live session-signer USDC transfers remain pending.
+| # | Lifecycle Step | Verified On-Chain Status & Effect | Testnet Transaction Link |
+|---|---|---|---|
+| 1 | Smart Account Deploy (`stellar-accounts` v0.7.3) | **SUCCESS** — Deployed smart account `CDZVZSUALL...` with P-256 signer | [`1106ece2009b989b27677a388b053dd61ba032bd60a5508f95f728963f244122`](https://stellar.expert/explorer/testnet/tx/1106ece2009b989b27677a388b053dd61ba032bd60a5508f95f728963f244122) |
+| 2 | Install USDC `RecipientCapPolicy` Rule (`#1`, `100 USDC` cap) | **SUCCESS** — Attached `CallContract(USDC_SAC)` rule (`veloce-usdc-cap`, `valid_until: 6387084`, `max_cap = 1000000000`) | [`bef2def6b048b40948cb5e39d3166221d32fd6e33cea7abaf135774c5da2165e`](https://stellar.expert/explorer/testnet/tx/bef2def6b048b40948cb5e39d3166221d32fd6e33cea7abaf135774c5da2165e) |
+| 3 | Install `DemoVault` Execution Rule (`#2`) | **SUCCESS** — Attached paired `CallContract(DemoVault)` rule (`veloce-vault-exec`, `valid_until: 6387084`) | [`e7b231178f1e41fc407fbd0c3c6f8903c53e9ce5e81c3c3482796b6a679b9aaa`](https://stellar.expert/explorer/testnet/tx/e7b231178f1e41fc407fbd0c3c6f8903c53e9ce5e81c3c3482796b6a679b9aaa) |
+| 4 | Authorized Session Deposit (`2.0 USDC` -> `DemoVault`) | **SUCCESS** (ledger `6370609`) — Atomic `DemoVault::deposit` -> nested `USDC::transfer` via `[2, 1]`; SmartAccount USDC `200000000` -> `180000000`, `DemoVault::balance` `0` -> `20000000`, `spent = 20000000` | [`863b4909bff32432f136bd95c551814a288cb67801ebb5d25f911c771bb0ff10`](https://stellar.expert/explorer/testnet/tx/863b4909bff32432f136bd95c551814a288cb67801ebb5d25f911c771bb0ff10) |
+| 5 | Negative Proof — Unauthorized Recipient (`USDC::transfer` -> attacker) | **FAILED on-chain** (`Error(Auth, InvalidAction)`, ledger `6370614`) — Balances & `spent` (`20000000`) unchanged | [`069837b5cd7abb645df17a24ec16a583f1dd4a54ae2c2fab6177cdd284f19598`](https://stellar.expert/explorer/testnet/tx/069837b5cd7abb645df17a24ec16a583f1dd4a54ae2c2fab6177cdd284f19598) |
+| 6 | Negative Proof — `USDC::approve()` Bypass Attempt | **FAILED on-chain** (`Error(Auth, InvalidAction)`, ledger `6370615`) — Balances & `spent` (`20000000`) unchanged | [`2c54aa93712306b6f0f76ee6e2350e3baa1c04ca5cb5cd6f318457a571938326`](https://stellar.expert/explorer/testnet/tx/2c54aa93712306b6f0f76ee6e2350e3baa1c04ca5cb5cd6f318457a571938326) |
+| 7 | Owner Passkey Revocation (Rules `#1` & `#2`) | **SUCCESS** (ledgers `6370621` & `6370623`) — Removed both session rules (`#3000` on lookup) & uninstalled `RecipientCapPolicy` (`Error(Contract, #2)`) | [`8f20808ffa2897ef1f0fa84ab0f650479442f0ba69157518b2fc5baabf16895d`](https://stellar.expert/explorer/testnet/tx/8f20808ffa2897ef1f0fa84ab0f650479442f0ba69157518b2fc5baabf16895d) · [`1d1ac6475db1875990dacfcfbf70f2dfacc98cf2943b244eb023f15b7280345e`](https://stellar.expert/explorer/testnet/tx/1d1ac6475db1875990dacfcfbf70f2dfacc98cf2943b244eb023f15b7280345e) |
+
+> Note: The lifecycle above proves live Soroban Testnet execution for smart-account deployment, dual-rule policy attachment, atomic session deposit, on-chain rejection of wrong-recipient `transfer` and `approve()` bypasses, and owner-authorized revocation using a software-generated P-256 test credential and Ed25519 session signer. Browser/hardware WebAuthn passkey UX (`<VeloceModal />`) and cross-chain/fiat rails remain unimplemented in this repository.
 
 ### Shared Stellar Testnet Infrastructure (Live)
 | Component | Address / Hash |
@@ -107,26 +118,25 @@ Executed against the deployed v2 contracts using a software-generated P-256 WebA
 ## D. How to Run
 
 ### 1. Prerequisites
-- **Node.js** `>=22.12.0` (verified with `v24.12.0` and `npm 11.6.2`)
+- **Node.js** `18+` (verified locally with `v24.12.0` and `npm 11.6.2`)
 - **Optional (only if compiling/deploying Soroban contracts):**
   - Rust toolchain (`1.93.1` tested) with target `wasm32v1-none`
   - `stellar-cli >=25.2.0` (verified with `stellar 30.1.0`; required by `soroban-sdk`'s `experimental_spec_shaking_v2` feature pulled in by `stellar-accounts = "0.7.3"`)
 
-### 2. Clone and Install Dependencies
+### 2. One-Command Local Run (Zero Private API Keys Required)
 ```bash
 git clone https://github.com/yashannadate/veloce.git
 cd veloce
-npm ci
-```
-
-### 3. Configure Environment Variables
-Copy `.env.example` to `.env.local`:
-```bash
 cp .env.example .env.local
+# Set RELAYER_FALLBACK_SECRET in .env.local to any Friendbot-funded Testnet S... key
+npm install && npm run dev
 ```
 *(PowerShell: `Copy-Item .env.example .env.local`)*
 
-#### Environment Variable Reference
+Open `http://localhost:3000` (or verify the relayer endpoint at `GET http://localhost:3000/api/veloce/relay`). For reproducible CI lockfile installs, `npm ci` is also supported.
+
+### 3. Environment Variable Reference
+All network & deployed Testnet v2 contract IDs are pre-populated in `.env.example` (no private keys included):
 
 | Variable | Required | Purpose |
 |---|---|---|
@@ -220,16 +230,17 @@ Note: WebAuthn passkey creation (`createWallet`) requires a browser with WebAuth
 
 ---
 
-## F. Honest Project Status
+## F. Honesty & Scope Disclosure
 
 | Area | Status | Notes |
 |---|---|---|
-| `DemoVault` Soroban contract & 10 unit tests | **Implemented & verified** | Audited, Clippy-clean, WASM built |
-| `RecipientCapPolicy` Soroban contract & 14 tests | **Implemented & verified** | Includes real `TestSmartAccount::__check_auth` + SAC integration test |
-| OpenZeppelin Channels + Testnet RPC relayer (`/api/veloce/relay`) | **Implemented & build-verified** | Compiled in `next build`; live OpenZeppelin Channels path requires `OZ_RELAYER_API_KEY` |
-| Passkey & dual-rule SDK (`src/sdk/smartAccount.ts`) | **Implemented & verified via Testnet script** | Headless Testnet verification (`scripts/verify-smart-account-policy.ts`) deployed smart account `CDZVZSUALL...` and attached both rules + `RecipientCapPolicy`; browser passkey E2E & session USDC transfers remain pending |
-| Hardened contract Testnet deployment | **Deployed & verified on Testnet** | `DemoVault` (`CBEPEG6K...`) initialized & verified; `RecipientCapPolicy` (`CAAXBQ4H...`) deployed & verified |
-| Interactive Frontend UI (`src/app/page.tsx`) | **Planned / minimal shell** | Currently renders a minimal Next.js landing page; full wallet/policy UI not yet built |
+| `DemoVault` Soroban contract & 10 unit tests | **Live Testnet-verified** | Audited, Clippy-clean (`-D warnings`), deployed (`CBEPEG6K...`), initialized & invoked on Testnet |
+| `RecipientCapPolicy` Soroban contract & 14 tests | **Live Testnet-verified** | Audited, Clippy-clean (`-D warnings`), includes `TestSmartAccount::__check_auth` + SAC test, deployed (`CAAXBQ4H...`) & enforced on Testnet |
+| Smart Account deploy, dual rules, atomic deposit, negative proofs & revocation | **Live Testnet-verified** | Verified end-to-end across Phase 1 (`scripts/verify-smart-account-policy.ts`) & Phase 2 (`scripts/testnet-session-enforcement.ts`) on `CDZVZSUALL...` using a software P-256 test credential + Ed25519 session signer |
+| OpenZeppelin Channels + Testnet RPC relayer (`/api/veloce/relay`) | **Implemented & build-verified** | Compiled in `next build` with strict host-function/WASM allowlist; live OZ Channels path requires `OZ_RELAYER_API_KEY`, fallback uses `RELAYER_FALLBACK_SECRET` |
+| Passkey & dual-rule SDK (`src/sdk/smartAccount.ts`) | **Implemented & Testnet-verified** | Core SDK logic verified via headless Testnet scripts; `@veloce/stellar` package publish pending |
+| Browser WebAuthn `<VeloceModal />` UI (`src/app/page.tsx`) | **Not yet implemented** | `src/app/page.tsx` currently renders a minimal Next.js shell; browser/hardware passkey ceremony UI not yet built |
+| Multi-rail funding (`CCTP V2` + `SEP-24` / `SEP-45`) | **Planned / architecture scope** | Part of Veloce's target product roadmap; not yet implemented in this repository |
 
 ---
 

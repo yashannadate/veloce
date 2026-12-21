@@ -579,7 +579,40 @@ function advanceJournalAtomically(
     fs.fsyncSync(fd);
     fs.closeSync(fd);
     fd = undefined;
-    fs.renameSync(tmpPath, SESSION_STATE_PATH);
+    try {
+      fs.renameSync(tmpPath, SESSION_STATE_PATH);
+    } catch (renameErr) {
+      const code = (renameErr as NodeJS.ErrnoException)?.code;
+      if (
+        process.platform === "win32" &&
+        (code === "EPERM" || code === "EACCES")
+      ) {
+        let destFd: number | undefined;
+        try {
+          destFd = fs.openSync(
+            SESSION_STATE_PATH,
+            fs.constants.O_WRONLY | fs.constants.O_TRUNC
+          );
+          fs.writeSync(destFd, serialized, 0, "utf8");
+          fs.fsyncSync(destFd);
+          fs.closeSync(destFd);
+          destFd = undefined;
+        } finally {
+          if (destFd !== undefined) {
+            try {
+              fs.closeSync(destFd);
+            } catch {
+              // Ignore close error
+            }
+          }
+        }
+        if (fs.existsSync(tmpPath)) {
+          fs.unlinkSync(tmpPath);
+        }
+      } else {
+        throw renameErr;
+      }
+    }
   } catch (err) {
     if (fd !== undefined) {
       try {
@@ -608,7 +641,7 @@ function printSessionFileSecurityNote(): void {
   );
   if (process.platform === "win32") {
     console.log(
-      "  Windows NTFS notice: Node's POSIX mode 0o600 does NOT restrict NTFS ACLs on Windows (inherited folder permissions remain). Restrict access with: icacls scripts\\testnet-session.secret /inheritance:r /grant:r \"$($env:USERNAME):(R,W)\" and delete this file when verification finishes."
+      "  Windows NTFS notice: Node's POSIX mode 0o600 does NOT restrict NTFS ACLs on Windows (inherited folder permissions remain). Restrict access with: icacls scripts\\testnet-session.secret /inheritance:r /grant:r \"$($env:USERNAME):(M)\" and delete this file when verification finishes."
     );
   }
 }
