@@ -41,13 +41,13 @@ export const DEFAULT_TESTNET_ED25519_VERIFIER =
 export const DEFAULT_TESTNET_USDC_SAC =
   "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
 
-/** Deployed Day 1 DemoVault Testnet contract address. */
+/** Deployed finalized DemoVault Testnet contract address. */
 export const DEFAULT_DEMO_VAULT_ID =
-  "CCPWUWFBLMINO6QRLWGYFGWLB52RHJQGSDCORWYJH2QWOL2VIH5YTISI";
+  "CBEPEG6KSYKJTULXDQF4DZESHLQXTEMK6B2ZJAQFJIHNX6HDN7T6Q3R4";
 
-/** Deployed Day 1 RecipientCapPolicy Testnet contract address. */
+/** Deployed finalized RecipientCapPolicy Testnet contract address. */
 export const DEFAULT_RECIPIENT_POLICY_ID =
-  "CDPDAJ3Q6MXRYDXOFF4PDWRRR3NPMBUNZIJZZYCYVADEMOGJJRDW2UAA";
+  "CAAXBQ4HPYEM7EO75IFDHTQHPMZVP52FSYV2NGYDGJKUWGQH2HSBTBFH";
 
 /** Native XLM SAC on Stellar Testnet (used when auto-funding via Friendbot). */
 export const DEFAULT_TESTNET_NATIVE_XLM_SAC =

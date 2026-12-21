@@ -60,14 +60,22 @@ flowchart LR
 
 ## C. Stellar Testnet Deployment Details
 
-### Finalized Hardened Contracts (Current Source)
-> **Status:** The security-hardened contracts in `contracts/demo-vault` and `contracts/recipient-policy` have passed all unit, integration, Clippy, and WASM release builds locally and are **pending fresh Stellar Testnet deployment**.
+### Finalized Hardened Contracts (Live on Stellar Testnet)
 
-| Artifact | Status | Optimized WASM Size | SHA-256 WASM Hash | Fresh Contract ID / TX |
-|---|---|---:|---|---|
-| `DemoVault` (`demo_vault.wasm`) | Built & verified; pending fresh deploy | 5,488 bytes | `247d740ca75f4d9c40d73cb6aead6e43ac84bad6b673e49c26a03b6f61c1618e` | **Pending fresh deployment** |
-| `RecipientCapPolicy` (`recipient_policy.wasm`) | Built & verified; pending fresh deploy | 13,397 bytes | `6891eb4af77f4093b44f60d85b5d7e251a62cc3568d17b51a67a1f01e2f8b191` | **Pending fresh deployment** |
-| `DemoVault::init(admin, usdc_token)` | Pending fresh deployment | — | — | **Pending fresh initialization** |
+- **Deployer & `DemoVault` Admin:** `GDEIELNS56WCPXUXL2OLMRSHDCLXGQEKL4BN365S5M6KNIZ2Q7FMMUCN`
+
+| Component | Contract ID | Optimized Size & SHA-256 WASM Hash | Verified Testnet Transactions |
+|---|---|---|---|
+| `DemoVault` (`demo_vault.wasm`) | [`CBEPEG6KSYKJTULXDQF4DZESHLQXTEMK6B2ZJAQFJIHNX6HDN7T6Q3R4`](https://stellar.expert/explorer/testnet/contract/CBEPEG6KSYKJTULXDQF4DZESHLQXTEMK6B2ZJAQFJIHNX6HDN7T6Q3R4) | 5,488 bytes (`247d740ca75f4d9c40d73cb6aead6e43ac84bad6b673e49c26a03b6f61c1618e`) | Deploy: [`a67930a8...`](https://stellar.expert/explorer/testnet/tx/a67930a8049f065652b487f095fdd6491a03740dec73c0bf9b3fe9395ef0cdfb) · Init: [`98ec8338...`](https://stellar.expert/explorer/testnet/tx/98ec8338a73d48591f1e1e07949cb364a3daddcaa8a243806328038f3d02beec) · TTL Bump: [`3bf5b04e...`](https://stellar.expert/explorer/testnet/tx/3bf5b04ea25138571c744d4d34cb89f7839ac801e71fb0e63917ca165626a0bd) |
+| `RecipientCapPolicy` (`recipient_policy.wasm`) | [`CAAXBQ4HPYEM7EO75IFDHTQHPMZVP52FSYV2NGYDGJKUWGQH2HSBTBFH`](https://stellar.expert/explorer/testnet/contract/CAAXBQ4HPYEM7EO75IFDHTQHPMZVP52FSYV2NGYDGJKUWGQH2HSBTBFH) | 13,397 bytes (`6891eb4af77f4093b44f60d85b5d7e251a62cc3568d17b51a67a1f01e2f8b191`) | Upload: [`e85c07b5...`](https://stellar.expert/explorer/testnet/tx/e85c07b5cf49713ca6e41b53ff8f6be59fafaba90bccfc768bb56865e0d655c0) · Deploy: [`3e4bb9b0...`](https://stellar.expert/explorer/testnet/tx/3e4bb9b0b5b168fe19a87d1166f6faf9245899ccdad72ce01380c80f12c45350) |
+
+**Verified On-Chain Calls:**
+- `DemoVault::init(admin, usdc_token)` emitted `VaultInitialized` (`98ec8338a73d48591f1e1e07949cb364a3daddcaa8a243806328038f3d02beec`).
+- `DemoVault::admin()` returned `"GDEIELNS56WCPXUXL2OLMRSHDCLXGQEKL4BN365S5M6KNIZ2Q7FMMUCN"`.
+- `DemoVault::usdc_token()` returned `"CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA"`.
+- `DemoVault::balance(admin)` returned `"0"`.
+- `DemoVault::bump_instance_ttl()` succeeded (`3bf5b04ea25138571c744d4d34cb89f7839ac801e71fb0e63917ca165626a0bd`).
+- `RecipientCapPolicy::get_config(vault, 1)` returned `Error(Contract, #2)` (`PolicyError::NotInstalled`), confirming expected fail-closed behavior before smart-account installation.
 
 ### Shared Stellar Testnet Infrastructure (Live)
 | Component | Address / Hash |
@@ -209,14 +217,16 @@ Note: WebAuthn passkey creation (`createWallet`) requires a browser with WebAuth
 | `DemoVault` Soroban contract & 10 unit tests | **Implemented & verified** | Audited, Clippy-clean, WASM built |
 | `RecipientCapPolicy` Soroban contract & 14 tests | **Implemented & verified** | Includes real `TestSmartAccount::__check_auth` + SAC integration test |
 | OpenZeppelin Channels + Testnet RPC relayer (`/api/veloce/relay`) | **Implemented & build-verified** | Compiled in `next build`; live OpenZeppelin Channels path requires `OZ_RELAYER_API_KEY` |
-| Passkey & dual-rule SDK (`src/sdk/smartAccount.ts`) | **Implemented & typecheck-verified** | Compiled cleanly; interactive browser E2E against fresh Testnet contracts not yet executed |
-| Hardened contract Testnet deployment | **Pending fresh deployment** | WASMs built; fresh `stellar contract deploy` + `init` not yet run |
+| Passkey & dual-rule SDK (`src/sdk/smartAccount.ts`) | **Implemented & typecheck-verified** | Defaults point to deployed v2 contracts; interactive browser E2E not yet executed |
+| Hardened contract Testnet deployment | **Deployed & verified on Testnet** | `DemoVault` (`CBEPEG6K...`) initialized & verified; `RecipientCapPolicy` (`CAAXBQ4H...`) deployed & verified |
 | Interactive Frontend UI (`src/app/page.tsx`) | **Planned / minimal shell** | Currently renders a minimal Next.js landing page; full wallet/policy UI not yet built |
 
 ---
 
 ## G. Useful Links
 - **GitHub Repository:** https://github.com/yashannadate/veloce
+- **Deployed `DemoVault` (Stellar Expert Testnet):** https://stellar.expert/explorer/testnet/contract/CBEPEG6KSYKJTULXDQF4DZESHLQXTEMK6B2ZJAQFJIHNX6HDN7T6Q3R4
+- **Deployed `RecipientCapPolicy` (Stellar Expert Testnet):** https://stellar.expert/explorer/testnet/contract/CAAXBQ4HPYEM7EO75IFDHTQHPMZVP52FSYV2NGYDGJKUWGQH2HSBTBFH
 - **Testnet USDC SAC (Stellar Expert):** https://stellar.expert/explorer/testnet/contract/CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA
 - **OpenZeppelin Stellar Contracts:** https://github.com/OpenZeppelin/stellar-contracts
 - **Stellar Smart Account Kit:** https://github.com/stellar/smart-account-kit
