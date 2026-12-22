@@ -29,10 +29,10 @@ const DEFAULT_FRIENDBOT_URL = "https://friendbot.stellar.org";
 const DEFAULT_NETWORK_PASSPHRASE = Networks.TESTNET;
 
 /**
- * Elevated resource-fee cap (2 XLM = 20,000,000 stroops) to accommodate
- * WebAuthn secp256r1 + custom policy __check_auth invocations.
+ * Elevated resource-fee cap (300 XLM = 3,000,000,000 stroops) to accommodate
+ * fresh smart-account deploys and WebAuthn secp256r1 + dual-rule __check_auth invocations.
  */
-const DEFAULT_ELEVATED_RESOURCE_FEE_CAP_STROOPS = 20_000_000n;
+const DEFAULT_ELEVATED_RESOURCE_FEE_CAP_STROOPS = 3_000_000_000n;
 const FALLBACK_BASE_FEE_STROOPS = "1000000";
 const DEFAULT_SMART_ACCOUNT_WASM_HASH =
   "203e2970d9fed24fb5fca2e0aeebb3c1e4648b76dd6601567178e6474c9fec6f";

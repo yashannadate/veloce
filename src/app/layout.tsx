@@ -1,10 +1,20 @@
 import type { Metadata } from "next";
+import { Inter } from "next/font/google";
 import "./globals.css";
+import { AstryxProvider } from "@/components/AstryxProvider";
+import { VeloceProvider } from "@/components/VeloceProvider";
+
+const inter = Inter({
+  subsets: ["latin"],
+  weight: ["400", "500", "600"],
+  variable: "--font-inter",
+  display: "swap",
+});
 
 export const metadata: Metadata = {
-  title: "Veloce — Passkey Smart Account & Scoped Vault Policy",
+  title: "Veloce — Passkey Smart Wallets & Spending Guardrails",
   description:
-    "Non-custodial Stellar Smart Account with WebAuthn passkey and RecipientCapPolicy enforcement.",
+    "Biometric smart wallets, non-custodial spending policies, and automated USDC settlement built for Stellar.",
 };
 
 export default function RootLayout({
@@ -13,9 +23,11 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en">
-      <body className="min-h-screen bg-slate-950 text-slate-100 antialiased">
-        {children}
+    <html lang="en" className={`scroll-smooth ${inter.variable}`}>
+      <body className="min-h-screen bg-[#FFFFFF] text-[#060615] antialiased selection:bg-[#F3F0FF] selection:text-[#060615]">
+        <AstryxProvider>
+          <VeloceProvider>{children}</VeloceProvider>
+        </AstryxProvider>
       </body>
     </html>
   );
