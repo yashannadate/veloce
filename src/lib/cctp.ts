@@ -15,7 +15,7 @@ export interface CctpSourceChainConfig {
   explorerTxBaseUrl: string;
 }
 
-export const STELLAR_TESTNET_CCTP_DOMAIN = 11;
+export const STELLAR_TESTNET_CCTP_DOMAIN = 27;
 export const CIRCLE_IRIS_V2_SANDBOX_URL = "https://iris-api-sandbox.circle.com";
 export const STELLAR_CCTP_FORWARDER_PLACEHOLDER =
   "CCTP V2 Forwarder (Testnet Orchestration Preview)";

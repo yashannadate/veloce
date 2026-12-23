@@ -512,11 +512,31 @@ async function readRulesViaRawRpc(
   return rules;
 }
 
+export function ruleMatchesSessionPublicKey(
+  rule: ContextRule | undefined,
+  sessionPublicKey: string,
+  ed25519VerifierAddress = DEFAULT_TESTNET_ED25519_VERIFIER
+): boolean {
+  if (!rule || !sessionPublicKey || !StrKey.isValidEd25519PublicKey(sessionPublicKey)) {
+    return false;
+  }
+  const expectedBytes = Keypair.fromPublicKey(sessionPublicKey).rawPublicKey();
+  return rule.signers.some((signer) => {
+    if (signer.tag !== "External") return false;
+    const [verifier, keyBytes] = signer.values;
+    if (verifier !== ed25519VerifierAddress) return false;
+    const arr = keyBytes instanceof Uint8Array ? keyBytes : Uint8Array.from(keyBytes);
+    if (arr.length !== expectedBytes.length) return false;
+    return arr.every((b, idx) => b === expectedBytes[idx]);
+  });
+}
+
 export async function fetchSmartAccountSnapshot(params: {
   smartAccountId: string;
   kit?: SmartAccountKit | null;
   preferredUsdcRuleId?: number;
   preferredVaultRuleId?: number;
+  sessionPublicKey?: string;
 }): Promise<SmartAccountSnapshot> {
   const env = getVeloceEnvConfig();
   const rpc = params.kit?.rpc ?? new StellarRpc.Server(env.rpcUrl);
@@ -588,26 +608,50 @@ export async function fetchSmartAccountSnapshot(params: {
       r.valid_until >= latestLedger
   );
 
+  const matchingUsdcRules = activeRules.filter(
+    (r) =>
+      r.context_type.tag === "CallContract" &&
+      r.context_type.values[0] === env.usdcTokenId &&
+      r.policies.includes(env.recipientPolicyId)
+  );
   const usdcRule =
     (params.preferredUsdcRuleId !== undefined
       ? activeRules.find((r) => r.id === params.preferredUsdcRuleId)
       : undefined) ??
-    activeRules.find(
-      (r) =>
-        r.context_type.tag === "CallContract" &&
-        r.context_type.values[0] === env.usdcTokenId &&
-        r.policies.includes(env.recipientPolicyId)
-    );
+    (params.sessionPublicKey
+      ? [...matchingUsdcRules]
+          .reverse()
+          .find((r) =>
+            ruleMatchesSessionPublicKey(
+              r,
+              params.sessionPublicKey!,
+              env.ed25519VerifierAddress
+            )
+          )
+      : undefined) ??
+    matchingUsdcRules[matchingUsdcRules.length - 1];
 
+  const matchingVaultRules = activeRules.filter(
+    (r) =>
+      r.context_type.tag === "CallContract" &&
+      r.context_type.values[0] === env.demoVaultId
+  );
   const vaultRule =
     (params.preferredVaultRuleId !== undefined
       ? activeRules.find((r) => r.id === params.preferredVaultRuleId)
       : undefined) ??
-    activeRules.find(
-      (r) =>
-        r.context_type.tag === "CallContract" &&
-        r.context_type.values[0] === env.demoVaultId
-    );
+    (params.sessionPublicKey
+      ? [...matchingVaultRules]
+          .reverse()
+          .find((r) =>
+            ruleMatchesSessionPublicKey(
+              r,
+              params.sessionPublicKey!,
+              env.ed25519VerifierAddress
+            )
+          )
+      : undefined) ??
+    matchingVaultRules[matchingVaultRules.length - 1];
 
   let policyConfig: PolicyConfigSnapshot = {
     installed: false,
@@ -757,11 +801,15 @@ async function submitFuncAuthViaRelay(
   const json = (await res.json()) as {
     success?: boolean;
     error?: string;
+    errorCode?: string;
     data?: { hash?: string; status?: string };
     details?: unknown;
   };
   if (!res.ok || !json.success || !json.data?.hash) {
-    throw new Error(json.error || `Relayer submission failed (HTTP ${res.status})`);
+    const codePrefix = json.errorCode ? `[${json.errorCode}] ` : "";
+    throw new Error(
+      `${codePrefix}${json.error || `Relayer submission failed (HTTP ${res.status})`}`
+    );
   }
 
   const txHash = json.data.hash;
@@ -798,15 +846,42 @@ export async function executeSessionAtomicDeposit(params: {
   usdcRuleId: number;
   vaultRuleId: number;
   expiryLedger: number;
+  usdcRule?: ContextRule;
+  vaultRule?: ContextRule;
 }): Promise<{ txHash: string; ledger?: number; amountStroops: bigint }> {
   const env = getVeloceEnvConfig();
+  if (!params.sessionSecret || !StrKey.isValidEd25519SecretSeed(params.sessionSecret)) {
+    throw new Error(
+      "Session key changed or policy not active—click Re-Authorize Policy on /policy."
+    );
+  }
+  const sessionPub = Keypair.fromSecret(params.sessionSecret).publicKey();
+  if (
+    (params.usdcRule &&
+      !ruleMatchesSessionPublicKey(
+        params.usdcRule,
+        sessionPub,
+        env.ed25519VerifierAddress
+      )) ||
+    (params.vaultRule &&
+      !ruleMatchesSessionPublicKey(
+        params.vaultRule,
+        sessionPub,
+        env.ed25519VerifierAddress
+      ))
+  ) {
+    throw new Error(
+      "Session key changed or policy not active—click Re-Authorize Policy on /policy."
+    );
+  }
+
   const rpc = new StellarRpc.Server(env.rpcUrl);
   const amountStroops = usdcAmountToStroops(params.depositAmountUsdc);
   const latestLedger = (await rpc.getLatestLedger()).sequence;
 
   if (latestLedger >= params.expiryLedger) {
     throw new Error(
-      `Session expired (current ledger ${latestLedger} >= expiry ${params.expiryLedger}).`
+      `PolicyExpired: Session expired (current ledger ${latestLedger} >= expiry ${params.expiryLedger}).`
     );
   }
 
