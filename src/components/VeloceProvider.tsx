@@ -15,6 +15,7 @@ import {
   createBrowserPasskeyWallet,
   executeNegativeAttackProof,
   executeOwnerBumpInstanceTtl,
+  executeOwnerFeeForwarderBridge,
   executeOwnerRouterBridge,
   executeOwnerWithdraw,
   executeSessionAtomicDeposit,
@@ -36,6 +37,7 @@ import {
   type SmartAccountSnapshot,
 } from "@/lib/orchestrator";
 import type { PublicSessionEvent } from "@/lib/db";
+import type { SignedFeeQuote } from "@/lib/feeForwarder";
 import { clearActiveFailedBridgeIntent, hasMatchingPublicEvent, runPostConfirmationTasks, subscribeToBridgeIntents } from "@/lib/relayClient";
 import type { VeloceTabKey } from "@/sdk/VeloceModal";
 
@@ -199,7 +201,14 @@ interface VeloceContextValue {
     amountUsdc: string;
     recipientEvmAddress: string;
     maxCctpFeeUsdc: string;
-  }) => Promise<void>;
+    useFeeForwarder?: boolean;
+    quote?: SignedFeeQuote & { feeForwarderConfigured?: boolean };
+    stealthAnnouncement?: {
+      ephemeralPubKey: string;
+      viewTag: string;
+      stealthAddress: string;
+    };
+  }) => Promise<string | undefined>;
   clearFailedBridgeIntentAction: () => void;
   renewVaultStorageAction: () => Promise<void>;
   rotateSessionKeyAction: () => void;
@@ -949,8 +958,15 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
       amountUsdc: string;
       recipientEvmAddress: string;
       maxCctpFeeUsdc: string;
-    }) => {
-      if (busyActionRef.current) return;
+      useFeeForwarder?: boolean;
+      quote?: SignedFeeQuote & { feeForwarderConfigured?: boolean };
+      stealthAnnouncement?: {
+        ephemeralPubKey: string;
+        viewTag: string;
+        stealthAddress: string;
+      };
+    }): Promise<string | undefined> => {
+      if (busyActionRef.current) return undefined;
       if (!kit || !kit.isConnected || kit.contractId !== smartAccountId) {
         setBanner({
           tone: "error",
@@ -958,7 +974,7 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
           detail:
             "Connect the matching passkey wallet before authorizing a CCTP bridge.",
         });
-        return;
+        return undefined;
       }
 
       if (!snapshot) {
@@ -967,7 +983,27 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
           title: "Wallet Balance Unavailable",
           detail: "Refresh the Testnet wallet snapshot before preparing a bridge.",
         });
-        return;
+        return undefined;
+      }
+
+      if (params.useFeeForwarder) {
+        if (!params.quote) {
+          setBanner({
+            tone: "error",
+            title: "USDC Service Quote Required",
+            detail: "Fetch an active USDC service fee quote before submitting via FeeForwarder.",
+          });
+          return undefined;
+        }
+        if (params.quote.feeForwarderConfigured === false) {
+          setBanner({
+            tone: "error",
+            title: "FeeForwarder Not Yet Deployed",
+            detail:
+              "Set NEXT_PUBLIC_FEE_FORWARDER_CONTRACT_ID after Testnet deployment, or switch off FeeForwarder to bridge directly via deployed VeloceRouter.",
+          });
+          return undefined;
+        }
       }
 
       let amountStroops: bigint;
@@ -979,28 +1015,41 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
           title: "Invalid Bridge Amount",
           detail: sanitizeUiError(err, "Enter a positive USDC amount.", "bridge"),
         });
-        return;
+        return undefined;
       }
-      if (snapshot.usdcBalanceStroops < amountStroops) {
+      const requiredStroops =
+        params.useFeeForwarder && params.quote
+          ? BigInt(params.quote.totalUsdcStroops)
+          : amountStroops;
+      if (snapshot.usdcBalanceStroops < requiredStroops) {
         setBanner({
           tone: "error",
           title: "Insufficient Wallet USDC",
-          detail: `Passkey Wallet has $${formatStroopsToUsdc(snapshot.usdcBalanceStroops, 2)} available for this bridge.`,
+          detail: `Passkey Wallet has $${formatStroopsToUsdc(snapshot.usdcBalanceStroops, 2)} available (requires $${formatStroopsToUsdc(requiredStroops, 2)} USDC).`,
         });
-        return;
+        return undefined;
       }
 
       setBusyAction("routerBridge");
       busyActionRef.current = "routerBridge";
       setBanner(null);
       try {
-        const result = await executeOwnerRouterBridge({
-          kit,
-          smartAccountId,
-          amountUsdc: params.amountUsdc,
-          recipientEvmAddress: params.recipientEvmAddress,
-          maxCctpFeeUsdc: params.maxCctpFeeUsdc,
-        });
+        const result =
+          params.useFeeForwarder && params.quote
+            ? await executeOwnerFeeForwarderBridge({
+                kit,
+                smartAccountId,
+                quote: params.quote,
+                recipientEvmAddress: params.recipientEvmAddress,
+                maxCctpFeeUsdc: params.maxCctpFeeUsdc,
+              })
+            : await executeOwnerRouterBridge({
+                kit,
+                smartAccountId,
+                amountUsdc: params.amountUsdc,
+                recipientEvmAddress: params.recipientEvmAddress,
+                maxCctpFeeUsdc: params.maxCctpFeeUsdc,
+              });
         if (result.outcome.txHash) setLastTxHash(result.outcome.txHash);
         if (result.outcome.status === "pending") {
           setBanner({
@@ -1009,7 +1058,7 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
             detail: `${result.outcome.message} Keep the same bridge details and select the button again to reconcile; no new submission occurs while this intent is unresolved.`,
             txHash: result.outcome.txHash,
           });
-          return;
+          return undefined;
         }
         if (result.outcome.status === "unknown") {
           setBanner({
@@ -1018,7 +1067,7 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
             detail: `${result.outcome.message} Keep the same bridge details and select the button again to reconcile; no new submission occurs while this intent is unresolved.`,
             txHash: result.outcome.txHash,
           });
-          return;
+          return undefined;
         }
         if (result.outcome.status === "failed") {
           setBanner({
@@ -1027,16 +1076,33 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
             detail: result.outcome.message,
             txHash: result.outcome.txHash,
           });
-          return;
+          return undefined;
         }
         const confirmedOutcome = result.outcome;
-        if (confirmedOutcome.status !== "confirmed") return;
+        if (confirmedOutcome.status !== "confirmed") return undefined;
         await runPostConfirmationTasks(confirmedOutcome, [
           () => loadSnapshot(smartAccountId, kit),
+          () =>
+            params.stealthAnnouncement
+              ? fetch("/api/veloce/session", {
+                  method: "POST",
+                  headers: { "content-type": "application/json" },
+                  body: JSON.stringify({
+                    action: "publish_stealth_announcement",
+                    ephemeralPubKey: params.stealthAnnouncement.ephemeralPubKey,
+                    viewTag: params.stealthAnnouncement.viewTag,
+                    stealthAddress: params.stealthAnnouncement.stealthAddress,
+                    burnTxHash: confirmedOutcome.txHash,
+                    amountUsdc: params.amountUsdc,
+                  }),
+                })
+              : Promise.resolve(),
           () => pushEvent({
             kind: "cctp_bridge_initiated",
             title: `Stellar Burn Confirmed: ${params.amountUsdc} USDC`,
-            detail: `VeloceRouter burn confirmed on Stellar Testnet for ${params.recipientEvmAddress}; Circle attestation and destination settlement are separate pending steps.`,
+            detail: params.stealthAnnouncement
+              ? `VeloceRouter burn confirmed for one-time Base Sepolia stealth address ${params.stealthAnnouncement.stealthAddress}; announcement published.`
+              : `VeloceRouter burn confirmed on Stellar Testnet for ${params.recipientEvmAddress}; Circle attestation and destination settlement are separate pending steps.`,
             txHash: confirmedOutcome.txHash,
             ledger: confirmedOutcome.ledger,
             status: "success",
@@ -1045,10 +1111,13 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
             tone: "success",
             title: "Stellar Burn Confirmed",
             detail:
-              "VeloceRouter accepted the Stellar Testnet burn request. Track Circle attestation before destination settlement.",
+              params.useFeeForwarder
+                ? "FeeForwarder collected USDC service fee ($0.00 User XLM) and VeloceRouter accepted the burn."
+                : "VeloceRouter accepted the Stellar Testnet burn request. Track Circle attestation before destination settlement.",
             txHash: confirmedOutcome.txHash,
           }),
         ]);
+        return confirmedOutcome.txHash;
       } catch (err) {
         setBanner({
           tone: "error",
@@ -1059,6 +1128,7 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
             "bridge"
           ),
         });
+        return undefined;
       } finally {
         busyActionRef.current = null;
         setBusyAction(null);

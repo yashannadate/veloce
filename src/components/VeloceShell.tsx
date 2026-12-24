@@ -57,8 +57,8 @@ const PRODUCT_MENU_COLUMNS: MegaMenuColumn[] = [
       },
       {
         href: "/transfers",
-        title: "Cross-Chain & Fiat Deposit",
-        description: "Circle CCTP attestations & Stellar fiat anchors",
+        title: "Cross-Chain & Stealth Bridge",
+        description: "Base Sepolia CCTP, USDC fee quotes & stealth inbox",
         icon: "transfers",
       },
     ],

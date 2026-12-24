@@ -44,6 +44,12 @@ import {
   type PreparedRouterBridge,
 } from "@/lib/veloceRouter";
 import {
+  buildFeeForwarderBridgeHostFunction,
+  parseBridgeUsdcStroops,
+  prepareAndAuthorizeFeeForwarderBridge,
+  type SignedFeeQuote,
+} from "@/lib/feeForwarder";
+import {
   submitFuncAuthViaRelay,
   submitFuncAuthViaRelayWithOutcome,
   reconcileRouterBridgeIntent,
@@ -889,6 +895,119 @@ export async function executeOwnerRouterBridge(params: {
     },
     amountStroops: intent.amountStroops,
     maxCctpFeeStroops: intent.maxCctpFeeStroops,
+    intentId: browserIntent.intentId,
+  };
+}
+
+export async function executeOwnerFeeForwarderBridge(params: {
+  kit: SmartAccountKit;
+  smartAccountId: string;
+  quote: SignedFeeQuote;
+  recipientEvmAddress: string;
+  maxCctpFeeUsdc: string;
+}): Promise<{
+  outcome: RelaySubmissionOutcome;
+  amountStroops: bigint;
+  feeStroops: bigint;
+  intentId: string;
+}> {
+  const env = getVeloceEnvConfig();
+  const bridgeAmountStroops = BigInt(params.quote.bridgeAmountStroops);
+  const feeAmountStroops = BigInt(params.quote.feeStroops);
+  const maxCctpFeeStroops = parseBridgeUsdcStroops(
+    params.maxCctpFeeUsdc,
+    "Maximum CCTP fee",
+    true
+  );
+
+  const hostFunction = buildFeeForwarderBridgeHostFunction({
+    feeForwarderContractId: params.quote.feeForwarderContractId,
+    smartAccountId: params.smartAccountId,
+    bridgeAmountStroops,
+    feeAmountStroops,
+    quoteExpiryLedger: params.quote.quoteExpiryLedger,
+    recipientEvmAddress: params.recipientEvmAddress,
+    maxCctpFeeStroops,
+  });
+
+  const browserIntent = await startNewBridgeIntent(
+    params.smartAccountId,
+    hostFunction
+  );
+  let outcome: RelaySubmissionOutcome | undefined;
+
+  if (browserIntent.state !== "created") {
+    if (browserIntent.txHash) {
+      outcome = await reconcileRelayTransaction(
+        params.kit.rpc,
+        browserIntent.txHash
+      );
+    }
+    if (!outcome && browserIntent.state === "failed") {
+      outcome = {
+        status: "failed",
+        txHash: browserIntent.txHash,
+        message:
+          "This FeeForwarder bridge intent already failed. Explicitly clear it before starting another payment.",
+      };
+    }
+    if (!outcome && browserIntent.state === "unknown") {
+      outcome = {
+        status: "unknown",
+        txHash: browserIntent.txHash,
+        message:
+          "This FeeForwarder bridge intent remains unresolved; no new submission was attempted.",
+      };
+    }
+  }
+
+  if (!outcome) {
+    const authorized = await prepareAndAuthorizeFeeForwarderBridge({
+      kit: params.kit,
+      smartAccountId: params.smartAccountId,
+      quote: params.quote,
+      recipientEvmAddress: params.recipientEvmAddress,
+      maxCctpFeeUsdc: params.maxCctpFeeUsdc,
+      networkPassphrase: env.networkPassphrase,
+      usdcSacId: env.usdcTokenId,
+    });
+    outcome = await submitFuncAuthViaRelayWithOutcome(
+      params.kit.rpc,
+      authorized.hostFunction,
+      [authorized.authorization],
+      fetch,
+      {
+        intentId: browserIntent.intentId,
+        smartAccountId: params.smartAccountId,
+        endpoint: "/api/veloce/pay",
+        extraBody: { quote: params.quote },
+      }
+    );
+  }
+
+  if (outcome.status === "confirmed") {
+    await runPostConfirmationTasks(outcome, [
+      () =>
+        recordPublicSessionEvent({
+          smartAccountId: params.smartAccountId,
+          cctpBurnTxHash: outcome.txHash,
+          cctpSourceDomain: 27,
+          event: {
+            kind: "cctp_bridge_initiated",
+            title: `USDC-Fee Stellar Burn Confirmed`,
+            detail: `FeeForwarder collected USDC service fee and initiated VeloceRouter burn to ${params.recipientEvmAddress} with $0.00 user XLM.`,
+            txHash: outcome.txHash,
+            ledger: outcome.ledger,
+            status: "success",
+          },
+        }),
+    ]);
+  }
+
+  return {
+    outcome,
+    amountStroops: bridgeAmountStroops,
+    feeStroops: feeAmountStroops,
     intentId: browserIntent.intentId,
   };
 }
