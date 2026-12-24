@@ -13,6 +13,7 @@ export type SessionEventKind =
   | "attack_blocked"
   | "rules_revoked"
   | "cctp_resumed"
+  | "cctp_bridge_initiated"
   | "sep_previewed";
 
 export interface PublicSessionEvent {
@@ -44,14 +45,173 @@ export interface PublicVeloceSessionRecord {
   events: PublicSessionEvent[];
 }
 
+export function hasDuplicatePublicSessionEvent(
+  existing: Array<Pick<PublicSessionEvent, "kind" | "txHash">>,
+  next: Pick<PublicSessionEvent, "kind" | "txHash">
+): boolean {
+  return Boolean(next.txHash && existing.some(
+    (event) => event.kind === next.kind && event.txHash === next.txHash
+  ));
+}
+
 const DB_FILE_PATH = path.join(os.tmpdir(), "veloce-public-sessions.json");
+const DB_TEMP_PATH = `${DB_FILE_PATH}.${process.pid}.tmp`;
 const MAX_STORED_SESSIONS = 100;
 const MAX_EVENTS_PER_SESSION = 50;
 
 const globalStore = globalThis as unknown as {
   __velocePublicSessions?: Map<string, PublicVeloceSessionRecord>;
   __veloceDbLoaded?: boolean;
+  __veloceRelayIntents?: Map<string, RelayIntentRecord>;
+  __veloceRelayIntentLoaded?: boolean;
+  __veloceDailyRelaySpend?: Map<string, bigint>;
+  __veloceDbWriteQueue?: Promise<void>;
 };
+
+export interface RelayIntentRecord {
+  intentId: string;
+  smartAccountId: string;
+  hostFuncHash: string;
+  state: "pending" | "submitted" | "confirmed" | "failed";
+  txHash?: string;
+  ledger?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+function persistDatabase(sessions: Map<string, PublicVeloceSessionRecord>, intents: Map<string, RelayIntentRecord>): void {
+  const spend = globalStore.__veloceDailyRelaySpend ?? new Map<string, bigint>();
+  const payload = JSON.stringify({
+    sessions: Array.from(sessions.values()).slice(-MAX_STORED_SESSIONS),
+    relayIntents: Array.from(intents.values()).slice(-5_000),
+    dailySponsorSpend: Object.fromEntries(spend.entries().map(([day, amount]) => [day, amount.toString()])),
+  }, null, 2);
+  fs.writeFileSync(DB_TEMP_PATH, payload, { encoding: "utf8", mode: 0o600 });
+  fs.renameSync(DB_TEMP_PATH, DB_FILE_PATH);
+}
+
+function getRelayIntentMap(): Map<string, RelayIntentRecord> {
+  if (!globalStore.__veloceRelayIntents) globalStore.__veloceRelayIntents = new Map();
+  if (!globalStore.__veloceRelayIntentLoaded) {
+    globalStore.__veloceRelayIntentLoaded = true;
+    try {
+      if (fs.existsSync(DB_FILE_PATH)) {
+        const parsed = JSON.parse(fs.readFileSync(DB_FILE_PATH, "utf8")) as {
+          relayIntents?: RelayIntentRecord[];
+          dailySponsorSpend?: Record<string, string>;
+        };
+        for (const intent of parsed.relayIntents ?? []) {
+          if (intent && typeof intent.intentId === "string") {
+            globalStore.__veloceRelayIntents.set(intent.intentId, intent);
+          }
+        }
+        if (!globalStore.__veloceDailyRelaySpend) {
+          globalStore.__veloceDailyRelaySpend = new Map(Object.entries(parsed.dailySponsorSpend ?? {}).map(([day, amount]) => [day, BigInt(amount)]));
+        }
+      }
+    } catch {
+      // Keep the in-memory store available if a prior temp file is corrupt or unavailable.
+    }
+  }
+  return globalStore.__veloceRelayIntents;
+}
+
+export async function reserveDailyRelaySpend(day: string, amount: bigint, cap: bigint): Promise<boolean> {
+  return withRelayIntentLock(() => {
+    const spend = globalStore.__veloceDailyRelaySpend ??= new Map<string, bigint>();
+    const current = spend.get(day) ?? 0n;
+    if (amount < 0n || current + amount > cap) return false;
+    spend.set(day, current + amount);
+    try { persistCurrentDatabase(); }
+    catch { spend.set(day, current); return false; }
+    return true;
+  });
+}
+
+export async function releaseDailyRelaySpend(day: string, amount: bigint): Promise<void> {
+  await withRelayIntentLock(() => {
+    const spend = globalStore.__veloceDailyRelaySpend ??= new Map<string, bigint>();
+    spend.set(day, (spend.get(day) ?? 0n) > amount ? (spend.get(day) ?? 0n) - amount : 0n);
+    persistCurrentDatabase();
+  });
+}
+
+async function withRelayIntentLock<T>(work: () => T | Promise<T>): Promise<T> {
+  const previous = globalStore.__veloceDbWriteQueue ?? Promise.resolve();
+  let release!: () => void;
+  globalStore.__veloceDbWriteQueue = new Promise<void>((resolve) => { release = resolve; });
+  await previous.catch(() => undefined);
+  try {
+    return await work();
+  } finally {
+    release();
+  }
+}
+
+function persistCurrentDatabase(): void {
+  const sessions = globalStore.__velocePublicSessions ?? new Map<string, PublicVeloceSessionRecord>();
+  persistDatabase(sessions, getRelayIntentMap());
+}
+
+export async function claimRelayIntent(input: Omit<RelayIntentRecord, "state" | "createdAt" | "updatedAt">): Promise<
+  | { kind: "claimed"; record: RelayIntentRecord }
+  | { kind: "existing"; record: RelayIntentRecord }
+> {
+  return withRelayIntentLock(() => {
+    const intents = getRelayIntentMap();
+    const existing = intents.get(input.intentId);
+    if (existing) {
+      if (existing.smartAccountId !== input.smartAccountId || existing.hostFuncHash !== input.hostFuncHash) {
+        throw new Error("Intent identity does not match its original bridge request.");
+      }
+      return { kind: "existing", record: existing };
+    }
+    const now = new Date().toISOString();
+    const record: RelayIntentRecord = { ...input, state: "pending", createdAt: now, updatedAt: now };
+    intents.set(record.intentId, record);
+    try {
+      persistCurrentDatabase();
+    } catch {
+      intents.delete(record.intentId);
+      throw new Error("Could not durably claim relay intent.");
+    }
+    return { kind: "claimed", record };
+  });
+}
+
+export async function updateRelayIntent(
+  intentId: string,
+  update: Partial<Pick<RelayIntentRecord, "state" | "txHash" | "ledger">>
+): Promise<RelayIntentRecord | undefined> {
+  return withRelayIntentLock(() => {
+    const intents = getRelayIntentMap();
+    const existing = intents.get(intentId);
+    if (!existing) return undefined;
+    const updated = { ...existing, ...update, updatedAt: new Date().toISOString() };
+    intents.set(intentId, updated);
+    persistCurrentDatabase();
+    return updated;
+  });
+}
+
+export async function getRelayIntent(intentId: string): Promise<RelayIntentRecord | undefined> {
+  return withRelayIntentLock(() => getRelayIntentMap().get(intentId));
+}
+
+export async function resetRelayIntentStoreForTests(): Promise<void> {
+  await withRelayIntentLock(() => {
+    globalStore.__veloceRelayIntents = new Map();
+    globalStore.__veloceRelayIntentLoaded = true;
+    persistCurrentDatabase();
+  });
+}
+
+export function reloadRelayIntentStoreForTests(): void {
+  delete globalStore.__veloceRelayIntents;
+  delete globalStore.__veloceRelayIntentLoaded;
+  delete globalStore.__veloceDailyRelaySpend;
+  getRelayIntentMap();
+}
 
 function getSessionMap(): Map<string, PublicVeloceSessionRecord> {
   if (!globalStore.__velocePublicSessions) {
@@ -62,9 +222,10 @@ function getSessionMap(): Map<string, PublicVeloceSessionRecord> {
     try {
       if (fs.existsSync(DB_FILE_PATH)) {
         const raw = fs.readFileSync(DB_FILE_PATH, "utf8");
-        const parsed = JSON.parse(raw) as PublicSessionEvent[] | PublicVeloceSessionRecord[];
-        if (Array.isArray(parsed)) {
-          for (const row of parsed) {
+        const parsed = JSON.parse(raw) as PublicSessionEvent[] | PublicVeloceSessionRecord[] | { sessions?: PublicVeloceSessionRecord[] };
+        const rows = Array.isArray(parsed) ? parsed : parsed.sessions ?? [];
+        if (Array.isArray(rows)) {
+          for (const row of rows) {
             if (
               row &&
               typeof row === "object" &&
@@ -88,8 +249,7 @@ function getSessionMap(): Map<string, PublicVeloceSessionRecord> {
 
 function flushSessionMap(map: Map<string, PublicVeloceSessionRecord>): void {
   try {
-    const entries = Array.from(map.values()).slice(-MAX_STORED_SESSIONS);
-    fs.writeFileSync(DB_FILE_PATH, JSON.stringify(entries, null, 2), "utf8");
+    persistDatabase(map, getRelayIntentMap());
   } catch {
     // Non-fatal in read-only or serverless environments.
   }
@@ -154,9 +314,11 @@ export function upsertPublicSession(input: {
       }
     : undefined;
 
+  const existingEvents = existing?.events ?? [];
+  const duplicateEvent = Boolean(nextEvent && hasDuplicatePublicSessionEvent(existingEvents, nextEvent));
   const events = [
-    ...(nextEvent ? [nextEvent] : []),
-    ...(existing?.events ?? []),
+    ...(nextEvent && !duplicateEvent ? [nextEvent] : []),
+    ...existingEvents,
   ].slice(0, MAX_EVENTS_PER_SESSION);
 
   const updated: PublicVeloceSessionRecord = {

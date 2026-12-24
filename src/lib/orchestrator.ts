@@ -35,7 +35,25 @@ import {
   revokeExecutorRule,
   setupExecutorDualRules,
 } from "@/sdk/smartAccount";
+import {
+  DEFAULT_TESTNET_ROUTER_ADMIN,
+  DEFAULT_TESTNET_TOKEN_MESSENGER_MINTER,
+  DEFAULT_TESTNET_VELOCE_ROUTER_WASM_HASH,
+  VeloceRouterService,
+  prepareAndAuthorizeRouterBridge,
+  type PreparedRouterBridge,
+} from "@/lib/veloceRouter";
+import {
+  submitFuncAuthViaRelay,
+  submitFuncAuthViaRelayWithOutcome,
+  reconcileRouterBridgeIntent,
+  runPostConfirmationTasks,
+  startNewBridgeIntent,
+  reconcileRelayTransaction,
+  type RelaySubmissionOutcome,
+} from "@/lib/relayClient";
 import type { PublicSessionEvent } from "@/lib/db";
+import { assertSessionDepositAuthorizationTree, verifyNegativeAttackSubmission } from "@/lib/authorizationValidation";
 
 const READ_ONLY_SOURCE_G =
   "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
@@ -311,13 +329,18 @@ export async function recordPublicSessionEvent(payload: {
   event?: Omit<PublicSessionEvent, "id" | "timestamp">;
 }): Promise<void> {
   try {
-    await fetch("/api/veloce/session", {
+    const response = await fetch("/api/veloce/session", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(5_000),
     });
+    if (!response.ok) {
+      console.warn("Veloce session event persistence failed", { status: response.status });
+    }
   } catch {
-    // Non-blocking audit log persistence.
+    // Non-blocking audit log persistence; report only generic diagnostics.
+    console.warn("Veloce session event persistence request failed");
   }
 }
 
@@ -785,57 +808,88 @@ export async function revokeSessionDualRules(params: {
   return revoked;
 }
 
-async function submitFuncAuthViaRelay(
-  rpc: StellarRpc.Server,
-  hostFunc: xdr.HostFunction,
-  authEntries: xdr.SorobanAuthorizationEntry[]
-): Promise<{ txHash: string; ledger?: number }> {
-  const res = await fetch("/api/veloce/relay", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      func: hostFunc.toXdr("base64"),
-      auth: authEntries.map((entry) => entry.toXdr("base64")),
-    }),
+export async function executeOwnerRouterBridge(params: {
+  kit: SmartAccountKit;
+  smartAccountId: string;
+  amountUsdc: string;
+  recipientEvmAddress: string;
+  maxCctpFeeUsdc: string;
+}): Promise<{
+  outcome: RelaySubmissionOutcome;
+  amountStroops: bigint;
+  maxCctpFeeStroops: bigint;
+  intentId: string;
+}> {
+  const env = getVeloceEnvConfig();
+  const service = new VeloceRouterService(params.kit.rpc, {
+    contractId: env.routerContractId,
+    usdcTokenId: env.usdcTokenId,
+    tokenMessengerMinterId: DEFAULT_TESTNET_TOKEN_MESSENGER_MINTER,
+    expectedAdmin: DEFAULT_TESTNET_ROUTER_ADMIN,
+    expectedWasmHash: DEFAULT_TESTNET_VELOCE_ROUTER_WASM_HASH,
+    networkPassphrase: env.networkPassphrase,
   });
-  const json = (await res.json()) as {
-    success?: boolean;
-    error?: string;
-    errorCode?: string;
-    data?: { hash?: string; status?: string };
-    details?: unknown;
-  };
-  if (!res.ok || !json.success || !json.data?.hash) {
-    const codePrefix = json.errorCode ? `[${json.errorCode}] ` : "";
-    throw new Error(
-      `${codePrefix}${json.error || `Relayer submission failed (HTTP ${res.status})`}`
+  const intent = service.createBridgeIntent({
+    smartAccountId: params.smartAccountId,
+    amountUsdc: params.amountUsdc,
+    recipientEvmAddress: params.recipientEvmAddress,
+    maxCctpFeeUsdc: params.maxCctpFeeUsdc,
+  });
+  const browserIntent = await startNewBridgeIntent(params.smartAccountId, intent.hostFunction);
+  let prepared: PreparedRouterBridge | undefined;
+  let outcome: RelaySubmissionOutcome | undefined;
+  if (browserIntent.state !== "created") {
+    outcome = await reconcileRouterBridgeIntent(params.kit.rpc, intent.hostFunction);
+    if (!outcome && browserIntent.txHash) outcome = await reconcileRelayTransaction(params.kit.rpc, browserIntent.txHash);
+    if (!outcome && browserIntent.state === "failed") outcome = { status: "failed", txHash: browserIntent.txHash, message: "This bridge intent already failed. Explicitly clear it before starting another payment." };
+    if (!outcome && browserIntent.state === "unknown") outcome = { status: "unknown", txHash: browserIntent.txHash, message: "This bridge intent remains unresolved; no new submission was attempted." };
+  }
+  if (!outcome) {
+    const authorized = await prepareAndAuthorizeRouterBridge({
+      kit: params.kit,
+      smartAccountId: params.smartAccountId,
+      service,
+      amountUsdc: params.amountUsdc,
+      recipientEvmAddress: params.recipientEvmAddress,
+      maxCctpFeeUsdc: params.maxCctpFeeUsdc,
+    });
+    prepared = authorized;
+    outcome = await submitFuncAuthViaRelayWithOutcome(
+      params.kit.rpc,
+      authorized.hostFunction,
+      [authorized.authorization],
+      fetch,
+      { intentId: browserIntent.intentId, smartAccountId: params.smartAccountId }
     );
   }
 
-  const txHash = json.data.hash;
-  if (json.data.status === "confirmed") {
-    const txInfo = await rpc.getTransaction(txHash).catch(() => null);
-    return {
-      txHash,
-      ledger:
-        txInfo && txInfo.status === RpcApi.GetTransactionStatus.SUCCESS
-          ? txInfo.ledger
-          : undefined,
-    };
+  if (outcome?.status === "confirmed") {
+    const feeDetail = prepared
+      ? ` CCTP minimum fee was ${prepared.minimumCctpFeeStroops} stroops; user maximum was ${intent.maxCctpFeeStroops} stroops.`
+      : ` User maximum CCTP fee was ${intent.maxCctpFeeStroops} stroops.`;
+    await runPostConfirmationTasks(outcome, [() => recordPublicSessionEvent({
+        smartAccountId: params.smartAccountId,
+        cctpBurnTxHash: outcome.txHash,
+        cctpSourceDomain: 27,
+        event: {
+          kind: "cctp_bridge_initiated",
+          title: `Stellar Burn Confirmed: ${params.amountUsdc} USDC`,
+          detail: `VeloceRouter burn confirmed on Stellar Testnet to ${intent.recipientEvmAddress}; Circle attestation and destination settlement remain separate steps.${feeDetail}`,
+          txHash: outcome.txHash,
+          ledger: outcome.ledger,
+          status: "success",
+        },
+      })]);
   }
 
-  const polled = await rpc.pollTransaction(txHash, { attempts: 15 });
-  if (polled.status === RpcApi.GetTransactionStatus.FAILED) {
-    throw new Error(
-      `Transaction ${txHash} failed on-chain: ${polled.resultXdr?.toXdr("base64") ?? "FAILED"}`
-    );
-  }
   return {
-    txHash,
-    ledger:
-      polled.status === RpcApi.GetTransactionStatus.SUCCESS
-        ? polled.ledger
-        : undefined,
+    outcome: outcome ?? {
+      status: "unknown",
+      message: "Bridge outcome could not be reconciled safely.",
+    },
+    amountStroops: intent.amountStroops,
+    maxCctpFeeStroops: intent.maxCctpFeeStroops,
+    intentId: browserIntent.intentId,
   };
 }
 
@@ -913,16 +967,12 @@ export async function executeSessionAtomicDeposit(params: {
     throw new Error(`Expected 1 auth entry for DemoVault::deposit, got ${rawAuths.length}`);
   }
 
-  // Verify nested atomic invocation structure: DemoVault::deposit -> USDC_SAC::transfer
-  const rootFn = rawAuths[0].rootInvocation.function;
-  const subInvocations = rawAuths[0].rootInvocation.subInvocations;
-  if (
-    rootFn.type !== "sorobanAuthorizedFunctionTypeContractFn" ||
-    rootFn.contractFn.functionName.toString() !== "deposit" ||
-    subInvocations.length !== 1
-  ) {
-    throw new Error("Unexpected DemoVault::deposit authorization tree.");
-  }
+  assertSessionDepositAuthorizationTree(rawAuths[0], {
+    smartAccountId: params.smartAccountId,
+    vaultContractId: env.demoVaultId,
+    usdcTokenId: env.usdcTokenId,
+    amountStroops,
+  });
 
   const sessionSigner = Ed25519Signer.fromSecret(
     params.sessionSecret,
@@ -1119,6 +1169,7 @@ export async function executeNegativeAttackProof(params: {
   const errorSummary = extractAuthErrorSummary(rawError);
   let txHash: string | undefined;
   let onChainSubmitted = false;
+  let onChainDetail = " (rejected by Soroban simulation)";
 
   // Attempt live Testnet submission via relayer { xdr } fee-bump to capture an on-chain FAILED TX hash.
   try {
@@ -1206,10 +1257,13 @@ export async function executeNegativeAttackProof(params: {
       };
       txHash = relayJson.data?.hash || relayJson.details?.hash;
       if (txHash) {
-        onChainSubmitted = true;
+        const verification = await verifyNegativeAttackSubmission(rpc, txHash);
+        onChainSubmitted = verification.onChainSubmitted;
+        onChainDetail = ` (${verification.detail})`;
       }
     }
-  } catch {
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith("SECURITY ALERT:")) throw err;
     // Preserve clean simulation rejection even if ephemeral Testnet Friendbot is unavailable.
   }
 
@@ -1221,7 +1275,7 @@ export async function executeNegativeAttackProof(params: {
         params.kind === "wrong_recipient"
           ? "Blocked: Wrong-Recipient USDC Transfer"
           : "Blocked: Unauthorized USDC approve() Call",
-      detail: `${errorSummary}${onChainSubmitted ? " (rejected on-chain)" : " (rejected by Soroban simulation)"}`,
+      detail: `${errorSummary}${onChainDetail}`,
       txHash,
       status: "blocked",
     },

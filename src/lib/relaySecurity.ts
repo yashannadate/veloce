@@ -6,9 +6,15 @@ import {
   StrKey,
   Transaction,
   TransactionBuilder,
+  scValToNative,
   xdr,
 } from "@stellar/stellar-sdk";
 import { Server as RpcServer } from "@stellar/stellar-sdk/rpc";
+import {
+  BASE_SEPOLIA_CCTP_DOMAIN,
+  BASE_SEPOLIA_CCTP_FINALITY_THRESHOLD,
+  DEFAULT_TESTNET_VELOCE_ROUTER_ID,
+} from "@/lib/veloceRouter";
 
 export const DEFAULT_SMART_ACCOUNT_WASM_HASH =
   "203e2970d9fed24fb5fca2e0aeebb3c1e4648b76dd6601567178e6474c9fec6f";
@@ -20,8 +26,8 @@ export const DEFAULT_RECIPIENT_POLICY_ID =
   "CAAXBQ4HPYEM7EO75IFDHTQHPMZVP52FSYV2NGYDGJKUWGQH2HSBTBFH";
 
 export type RelayRequestBody =
-  | { mode: "func"; func: string; auth: string[] }
-  | { mode: "xdr"; xdr: string };
+  | { mode: "func"; func: string; auth: string[]; intentId?: string }
+  | { mode: "xdr"; xdr: string; intentId?: string };
 
 export class RelayHttpError extends Error {
   constructor(
@@ -37,6 +43,7 @@ export class RelayHttpError extends Error {
 export interface RelayScopeConfig {
   smartAccountWasmHash: string;
   usdcSacId: string;
+  routerContractId: string;
   staticContracts: Set<string>;
   sponsorPublicKey?: string;
   sponsorPublicKeys: Set<string>;
@@ -123,6 +130,7 @@ export function getConfiguredSponsorPublicKeys(overrides?: {
 export function getAllowedVeloceScope(overrides?: {
   smartAccountWasmHash?: string;
   usdcSacId?: string;
+  routerContractId?: string;
   staticContracts?: Set<string>;
   fallbackSecret?: string;
   sponsorPublicKeys?: string[];
@@ -142,6 +150,12 @@ export function getAllowedVeloceScope(overrides?: {
       process.env.NEXT_PUBLIC_USDC_SAC_ID?.trim() ||
       DEFAULT_USDC_SAC_ID);
 
+  const routerContractId =
+    overrides?.routerContractId ||
+    process.env.VELOCE_ROUTER_CONTRACT_ID?.trim() ||
+    process.env.NEXT_PUBLIC_VELOCE_ROUTER_CONTRACT_ID?.trim() ||
+    DEFAULT_TESTNET_VELOCE_ROUTER_ID;
+
   const staticContracts =
     overrides?.staticContracts ??
     new Set(
@@ -153,6 +167,7 @@ export function getAllowedVeloceScope(overrides?: {
         process.env.RECIPIENT_POLICY_CONTRACT_ID?.trim() ||
           process.env.NEXT_PUBLIC_RECIPIENT_POLICY_CONTRACT_ID?.trim() ||
           DEFAULT_RECIPIENT_POLICY_ID,
+        routerContractId,
       ].filter(Boolean)
     );
 
@@ -188,6 +203,7 @@ export function getAllowedVeloceScope(overrides?: {
   return {
     smartAccountWasmHash,
     usdcSacId,
+    routerContractId,
     staticContracts,
     sponsorPublicKey,
     sponsorPublicKeys,
@@ -218,7 +234,11 @@ export function parseRelayBody(raw: unknown): RelayRequestBody {
         "INVALID_XDR"
       );
     }
-    return { mode: "xdr", xdr: trimmed };
+    const intentId = typeof record.intentId === "string" ? record.intentId.trim() : undefined;
+    if (intentId && !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(intentId)) {
+      throw new RelayHttpError("intentId must be a UUIDv4", 400, "INVALID_PARAMS");
+    }
+    return { mode: "xdr", xdr: trimmed, intentId };
   }
 
   if (typeof record.func === "string" && Array.isArray(record.auth)) {
@@ -242,10 +262,15 @@ export function parseRelayBody(raw: unknown): RelayRequestBody {
         "INVALID_PARAMS"
       );
     }
+    const intentId = typeof record.intentId === "string" ? record.intentId.trim() : undefined;
+    if (intentId && !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(intentId)) {
+      throw new RelayHttpError("intentId must be a UUIDv4", 400, "INVALID_PARAMS");
+    }
     return {
       mode: "func",
       func,
       auth: record.auth.map((entry) => entry.trim()),
+      intentId,
     };
   }
 
@@ -526,12 +551,114 @@ function assertInvocationTreeDoesNotTargetSponsor(
   }
 }
 
+function sameScVal(left: xdr.ScVal, right: xdr.ScVal): boolean {
+  const leftBytes = left.toXDR();
+  const rightBytes = right.toXDR();
+  return leftBytes.length === rightBytes.length && leftBytes.every(
+    (byte, index) => byte === rightBytes[index]
+  );
+}
+
+async function assertRouterBridgeAuthorizationTree(
+  hostFunc: xdr.HostFunction,
+  authEntries: xdr.SorobanAuthorizationEntry[],
+  rpc: RpcServer,
+  scope: RelayScopeConfig
+): Promise<void> {
+  const reject = (): never => {
+    throw new RelayHttpError(
+      "VeloceRouter authorization must contain only the exact bridge_usdc call and nested USDC transfer",
+      403,
+      "FORBIDDEN_AUTH"
+    );
+  };
+  if (hostFunc.type !== "hostFunctionTypeInvokeContract") reject();
+  if (authEntries.length !== 1) reject();
+  const hostCall = (hostFunc as { invokeContract: xdr.InvokeContractArgs }).invokeContract;
+  const root = authEntries[0].rootInvocation;
+  const rootFunction = root.function;
+  if (
+    rootFunction.type !== "sorobanAuthorizedFunctionTypeContractFn" ||
+    Address.fromScAddress(rootFunction.contractFn.contractAddress).toString() !==
+      Address.fromScAddress(hostCall.contractAddress).toString() ||
+    rootFunction.contractFn.functionName.toString() !== "bridge_usdc" ||
+    rootFunction.contractFn.args.length !== hostCall.args.length ||
+    rootFunction.contractFn.args.some((arg, index) => !sameScVal(arg, hostCall.args[index])) ||
+    hostCall.functionName.toString() !== "bridge_usdc" ||
+    hostCall.args.length !== 6 ||
+    root.subInvocations.length !== 1
+  ) reject();
+
+  const args = hostCall.args;
+  if (args[0].type !== "scvAddress" || args[1].type !== "scvI128" ||
+      args[2].type !== "scvU32" || args[3].type !== "scvBytes" ||
+      args[4].type !== "scvI128" || args[5].type !== "scvU32") reject();
+  const user = Address.fromScAddress((args[0] as xdr.ScValAddress).address).toString();
+  if (!StrKey.isValidContract(user)) {
+    throw new RelayHttpError(
+      "VeloceRouter bridge caller must be a verified Veloce smart account",
+      403,
+      "FORBIDDEN_CONTRACT"
+    );
+  }
+  try {
+    const instance = await rpc.getContractData(user, xdr.ScVal.scvLedgerKeyContractInstance());
+    const data = instance.val.type === "contractData" ? instance.val.contractData.val : undefined;
+    const executable = data?.type === "scvContractInstance" ? data.instance.executable : undefined;
+    const actualHash = executable?.type === "contractExecutableWasm"
+      ? Buffer.from(executable.wasmHash.toBytes()).toString("hex").toLowerCase()
+      : undefined;
+    if (actualHash !== scope.smartAccountWasmHash.toLowerCase()) {
+      throw new Error("smart-account WASM mismatch");
+    }
+  } catch {
+    throw new RelayHttpError(
+      "VeloceRouter bridge caller is not deployed with the pinned smart-account WASM",
+      403,
+      "FORBIDDEN_CONTRACT"
+    );
+  }
+  const amount = scValToNative(args[1]);
+  const domain = scValToNative(args[2]);
+  const recipient = scValToNative(args[3]);
+  const feeCap = scValToNative(args[4]);
+  const finality = scValToNative(args[5]);
+  if (
+    typeof amount !== "bigint" || amount <= 0n || amount % 10n !== 0n ||
+    domain !== BASE_SEPOLIA_CCTP_DOMAIN ||
+    !(recipient instanceof Uint8Array) || recipient.length !== 20 || recipient.every((byte) => byte === 0) ||
+    typeof feeCap !== "bigint" || feeCap < 0n || feeCap >= amount || feeCap % 10n !== 0n ||
+    finality !== BASE_SEPOLIA_CCTP_FINALITY_THRESHOLD
+  ) reject();
+
+  const credentials = authEntries[0].credentials;
+  if (
+    credentials.type !== "sorobanCredentialsAddress" ||
+    Address.fromScAddress(credentials.address.address).toString() !== user
+  ) reject();
+
+  const transfer = root.subInvocations[0];
+  const transferFunction = transfer.function;
+  if (
+    transferFunction.type !== "sorobanAuthorizedFunctionTypeContractFn" ||
+    Address.fromScAddress(transferFunction.contractFn.contractAddress).toString() !== scope.usdcSacId ||
+    transferFunction.contractFn.functionName.toString() !== "transfer" ||
+    transferFunction.contractFn.args.length !== 3 ||
+    transferFunction.contractFn.args.some((arg, index) => !sameScVal(arg, [
+      args[0],
+      Address.fromString(scope.routerContractId).toScVal(),
+      args[1],
+    ][index])) ||
+    transfer.subInvocations.length !== 0
+  ) reject();
+}
+
 export async function assertAllowedHostFunction(
   hostFunc: xdr.HostFunction,
   rpc: RpcServer,
   scope: RelayScopeConfig
 ): Promise<void> {
-  const { smartAccountWasmHash, staticContracts } = scope;
+  const { smartAccountWasmHash, staticContracts, routerContractId } = scope;
 
   if (
     hostFunc.type === "hostFunctionTypeCreateContract" ||
@@ -563,6 +690,16 @@ export async function assertAllowedHostFunction(
     const target = Address.fromScAddress(
       hostFunc.invokeContract.contractAddress
     ).toString();
+    if (target === routerContractId) {
+      if (hostFunc.invokeContract.functionName.toString() !== "bridge_usdc") {
+        throw new RelayHttpError(
+          "VeloceRouter relay scope permits only bridge_usdc",
+          403,
+          "FORBIDDEN_OPERATION"
+        );
+      }
+      return;
+    }
     if (staticContracts.has(target)) {
       return;
     }
@@ -630,6 +767,7 @@ export async function validateRelayPayloadScope(
   scopeOverrides?: {
     smartAccountWasmHash?: string;
     usdcSacId?: string;
+    routerContractId?: string;
     staticContracts?: Set<string>;
     fallbackSecret?: string;
     sponsorPublicKeys?: string[];
@@ -666,6 +804,11 @@ export async function validateRelayPayloadScope(
       authEntries,
       scope.sponsorPublicKeys
     );
+
+    if (hostFunc.type === "hostFunctionTypeInvokeContract" &&
+        Address.fromScAddress(hostFunc.invokeContract.contractAddress).toString() === scope.routerContractId) {
+      await assertRouterBridgeAuthorizationTree(hostFunc, authEntries, rpc, scope);
+    }
 
     await assertAllowedHostFunction(hostFunc, rpc, scope);
     return;
@@ -724,6 +867,11 @@ export async function validateRelayPayloadScope(
     authEntries,
     scope.sponsorPublicKeys
   );
+
+  if (op.func.type === "hostFunctionTypeInvokeContract" &&
+      Address.fromScAddress(op.func.invokeContract.contractAddress).toString() === scope.routerContractId) {
+    await assertRouterBridgeAuthorizationTree(op.func, authEntries, rpc, scope);
+  }
 
   await assertAllowedHostFunction(op.func, rpc, scope);
 }

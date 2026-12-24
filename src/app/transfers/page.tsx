@@ -40,11 +40,21 @@ import {
 } from "@/lib/orchestrator";
 
 export default function TransfersPage() {
-  const { smartAccountId, setBanner } = useVeloce();
+  const {
+    smartAccountId,
+    setBanner,
+    routerBridgeAction,
+    isOwnerConnected,
+    busyAction,
+    openModal,
+  } = useVeloce();
 
   const [cctpChain, setCctpChain] = useState<CctpChainKey>("base-sepolia");
   const [cctpAmount, setCctpAmount] = useState("25");
   const [burnTxHash, setBurnTxHash] = useState("");
+  const [routerAmount, setRouterAmount] = useState("25");
+  const [routerRecipient, setRouterRecipient] = useState("");
+  const [routerMaxFee, setRouterMaxFee] = useState("0.01");
   const [cctpLoading, setCctpLoading] = useState(false);
   const [cctpAttestation, setCctpAttestation] =
     useState<CctpAttestationResult | null>(null);
@@ -434,6 +444,73 @@ export default function TransfersPage() {
               </VStack>
             </Card>
           </Grid>
+
+          <Card padding={6} elevation="none">
+            <VStack gap={5} width="100%">
+              <VStack gap={2}>
+                <Heading level={2}>Stellar to Base Sepolia</Heading>
+                <Text size="sm" color="secondary">
+                  Prepare a CCTP V2 burn from your passkey smart account through the deployed VeloceRouter.
+                </Text>
+              </VStack>
+
+              <Grid columns={{ minWidth: 200, max: 3 }} width="100%" gap={3}>
+                <TextInput
+                  label="Amount (USDC)"
+                  value={routerAmount}
+                  onChange={setRouterAmount}
+                  inputMode="decimal"
+                  width="100%"
+                />
+                <TextInput
+                  label="Base Sepolia Recipient"
+                  value={routerRecipient}
+                  onChange={setRouterRecipient}
+                  placeholder="0x…"
+                  inputMode="text"
+                  width="100%"
+                />
+                <TextInput
+                  label="Maximum CCTP Fee (USDC)"
+                  value={routerMaxFee}
+                  onChange={setRouterMaxFee}
+                  inputMode="decimal"
+                  width="100%"
+                />
+              </Grid>
+
+              <Text size="sm" color="secondary">
+                Amount and fee support up to 6 decimal places. The passkey authorizes the router and its nested USDC transfer; the router handles Circle approval internally.
+              </Text>
+
+              {isOwnerConnected ? (
+                <Button
+                  variant="primary"
+                  label="Authorize and Initiate Bridge"
+                  isLoading={busyAction === "routerBridge"}
+                  onClick={() =>
+                    void routerBridgeAction({
+                      amountUsdc: routerAmount,
+                      recipientEvmAddress: routerRecipient,
+                      maxCctpFeeUsdc: routerMaxFee,
+                    })
+                  }
+                  width="100%"
+                />
+              ) : (
+                <Button
+                  variant="secondary"
+                  label="Connect Passkey Wallet"
+                  onClick={() => openModal("passkey")}
+                  width="100%"
+                />
+              )}
+
+              <Text size="xsm" color="secondary">
+                This action submits a Stellar Testnet bridge transaction after passkey approval. Base Sepolia settlement still depends on Circle attestation and has not been proven end to end.
+              </Text>
+            </VStack>
+          </Card>
 
           {/* Bottom Navigation Callout Strip */}
           <HStack

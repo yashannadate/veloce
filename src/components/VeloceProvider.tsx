@@ -15,16 +15,19 @@ import {
   createBrowserPasskeyWallet,
   executeNegativeAttackProof,
   executeOwnerBumpInstanceTtl,
+  executeOwnerRouterBridge,
   executeOwnerWithdraw,
   executeSessionAtomicDeposit,
   fetchRelayerHealth,
   fetchSmartAccountSnapshot,
+  formatStroopsToUsdc,
   getOrCreateBrowserSessionSigner,
   installSessionDualRules,
   readLastConnectedWalletMeta,
   reconnectBrowserPasskeyWallet,
   revokeSessionDualRules,
   rotateBrowserSessionSigner,
+  usdcAmountToStroops,
   type BrowserSessionSignerState,
   type RelayerHealthStatus,
   type SmartAccountSnapshot,
@@ -37,6 +40,7 @@ const DEFAULT_DEMO_ACCOUNT =
 
 type ErrorActionContext =
   | "deposit"
+  | "bridge"
   | "policy"
   | "withdraw"
   | "wallet"
@@ -149,6 +153,11 @@ interface VeloceContextValue {
     kind: "wrong_recipient" | "approve_bypass"
   ) => Promise<void>;
   ownerWithdrawAction: (amountUsdc: string) => Promise<void>;
+  routerBridgeAction: (params: {
+    amountUsdc: string;
+    recipientEvmAddress: string;
+    maxCctpFeeUsdc: string;
+  }) => Promise<void>;
   renewVaultStorageAction: () => Promise<void>;
   rotateSessionKeyAction: () => void;
 }
@@ -791,6 +800,121 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
     [kit, smartAccountId, loadSnapshot, pushEvent]
   );
 
+  const routerBridgeAction = useCallback(
+    async (params: {
+      amountUsdc: string;
+      recipientEvmAddress: string;
+      maxCctpFeeUsdc: string;
+    }) => {
+      if (!kit || !kit.isConnected || kit.contractId !== smartAccountId) {
+        setBanner({
+          tone: "error",
+          title: "Owner Passkey Required",
+          detail:
+            "Connect the matching passkey wallet before authorizing a CCTP bridge.",
+        });
+        return;
+      }
+
+      if (!snapshot) {
+        setBanner({
+          tone: "error",
+          title: "Wallet Balance Unavailable",
+          detail: "Refresh the Testnet wallet snapshot before preparing a bridge.",
+        });
+        return;
+      }
+
+      let amountStroops: bigint;
+      try {
+        amountStroops = usdcAmountToStroops(params.amountUsdc);
+      } catch (err) {
+        setBanner({
+          tone: "error",
+          title: "Invalid Bridge Amount",
+          detail: sanitizeUiError(err, "Enter a positive USDC amount.", "bridge"),
+        });
+        return;
+      }
+      if (snapshot.usdcBalanceStroops < amountStroops) {
+        setBanner({
+          tone: "error",
+          title: "Insufficient Wallet USDC",
+          detail: `Passkey Wallet has ${formatStroopsToUsdc(snapshot.usdcBalanceStroops, 2)} available for this bridge.`,
+        });
+        return;
+      }
+
+      setBusyAction("routerBridge");
+      setBanner(null);
+      try {
+        const result = await executeOwnerRouterBridge({
+          kit,
+          smartAccountId,
+          amountUsdc: params.amountUsdc,
+          recipientEvmAddress: params.recipientEvmAddress,
+          maxCctpFeeUsdc: params.maxCctpFeeUsdc,
+        });
+        if (result.outcome.txHash) setLastTxHash(result.outcome.txHash);
+        if (result.outcome.status === "pending") {
+          setBanner({
+            tone: "info",
+            title: "Bridge Transaction Pending",
+            detail: `${result.outcome.message} Do not retry this bridge while its outcome is unresolved.`,
+            txHash: result.outcome.txHash,
+          });
+          return;
+        }
+        if (result.outcome.status === "unknown") {
+          setBanner({
+            tone: "error",
+            title: "Bridge Outcome Unknown",
+            detail: `${result.outcome.message} Do not retry until this transaction is reconciled.`,
+            txHash: result.outcome.txHash,
+          });
+          return;
+        }
+        if (result.outcome.status === "failed") {
+          setBanner({
+            tone: "error",
+            title: "CCTP Bridge Failed",
+            detail: result.outcome.message,
+            txHash: result.outcome.txHash,
+          });
+          return;
+        }
+        await loadSnapshot(smartAccountId, kit);
+        pushEvent({
+          kind: "cctp_bridge_initiated",
+          title: `Stellar to Base Sepolia: ${params.amountUsdc} USDC`,
+          detail: `Passkey-authorized VeloceRouter call accepted for ${params.recipientEvmAddress}.`,
+          txHash: result.outcome.txHash,
+          ledger: result.outcome.ledger,
+          status: "success",
+        });
+        setBanner({
+          tone: "success",
+          title: "CCTP Bridge Initiated",
+          detail:
+            "VeloceRouter accepted the Stellar Testnet burn request. Track Circle attestation before destination settlement.",
+          txHash: result.outcome.txHash,
+        });
+      } catch (err) {
+        setBanner({
+          tone: "error",
+          title: "CCTP Bridge Failed",
+          detail: sanitizeUiError(
+            err,
+            "Could not prepare or submit the passkey-authorized VeloceRouter call.",
+            "bridge"
+          ),
+        });
+      } finally {
+        setBusyAction(null);
+      }
+    },
+    [kit, smartAccountId, snapshot, loadSnapshot, pushEvent]
+  );
   const renewVaultStorageAction = useCallback(async () => {
     if (!kit || !kit.isConnected || kit.contractId !== smartAccountId) {
       setBanner({
@@ -884,6 +1008,7 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
         sessionDepositAction,
         runSecurityCheckAction,
         ownerWithdrawAction,
+        routerBridgeAction,
         renewVaultStorageAction,
         rotateSessionKeyAction,
       }}

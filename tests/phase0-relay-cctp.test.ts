@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import {
   Account,
   Address,
@@ -28,10 +29,17 @@ import {
   DEFAULT_SMART_ACCOUNT_WASM_HASH,
   DEFAULT_USDC_SAC_ID,
   RelayHttpError,
+  assertAllowedHostFunction,
+  getAllowedVeloceScope,
   parseRelayBody,
   validateRelayPayloadScope,
 } from "../src/lib/relaySecurity";
+import { DEFAULT_TESTNET_VELOCE_ROUTER_ID } from "../src/lib/veloceRouter";
 import { POST as relayPost } from "../src/app/api/veloce/relay/route";
+import {
+  GET as sessionGet,
+  POST as sessionPost,
+} from "../src/app/api/veloce/session/route";
 import {
   STELLAR_TESTNET_CCTP_DOMAIN,
   buildCctpForwarderPreview,
@@ -48,6 +56,159 @@ const ATTACKER_KP = Keypair.random();
 const DEPLOYER_KP = Keypair.random();
 const SMART_ACCOUNT_ID = "CDZVZSUALLPJI5E65BC4SPGH3PQZ5URKBPZUMJYZ35MKQ5U62ZFRIKVY";
 const NETWORK = Networks.TESTNET;
+
+test("default relay scope includes the deployed VeloceRouter", () => {
+  assert.ok(getAllowedVeloceScope().staticContracts.has(DEFAULT_TESTNET_VELOCE_ROUTER_ID));
+});
+
+test("VeloceRouter relay scope permits bridge_usdc and rejects other functions", async () => {
+  const scope = getAllowedVeloceScope();
+  await assertAllowedHostFunction(
+    makeContractHostFn(DEFAULT_TESTNET_VELOCE_ROUTER_ID, "bridge_usdc", []),
+    createMockRpc(),
+    scope
+  );
+  await assert.rejects(
+    () => assertAllowedHostFunction(
+      makeContractHostFn(DEFAULT_TESTNET_VELOCE_ROUTER_ID, "bump_instance_ttl", []),
+      createMockRpc(),
+      scope
+    ),
+    (err: unknown) =>
+      err instanceof RelayHttpError &&
+      err.status === 403 &&
+      err.errorCode === "FORBIDDEN_OPERATION"
+  );
+});
+
+test("relay requires the exact router invocation and nested USDC transfer in func and XDR modes", async () => {
+  const user = SMART_ACCOUNT_ID;
+  const amount = nativeToScVal(10_000_000n, { type: "i128" });
+  const routerArgs = [
+    new Address(user).toScVal(),
+    amount,
+    nativeToScVal(6, { type: "u32" }),
+    nativeToScVal(Uint8Array.from({ length: 20 }, (_, index) => index + 1), { type: "bytes" }),
+    nativeToScVal(100_000n, { type: "i128" }),
+    nativeToScVal(2_000, { type: "u32" }),
+  ];
+  const transferArgs = [
+    new Address(user).toScVal(),
+    new Address(DEFAULT_TESTNET_VELOCE_ROUTER_ID).toScVal(),
+    amount,
+  ];
+  const hostFunc = makeContractHostFn(DEFAULT_TESTNET_VELOCE_ROUTER_ID, "bridge_usdc", routerArgs);
+  const expectedAuth = makeAddressAuthEntry(
+    user,
+    makeContractInvocation(
+      DEFAULT_TESTNET_VELOCE_ROUTER_ID,
+      "bridge_usdc",
+      routerArgs,
+      [makeContractInvocation(DEFAULT_USDC_SAC_ID, "transfer", transferArgs)]
+    )
+  );
+  const overrides = { fallbackSecret: "" };
+  await validateRelayPayloadScope(parseRelayBody({
+    func: hostFunc.toXDR("base64"),
+    auth: [expectedAuth.toXDR("base64")],
+  }), createMockRpc(), NETWORK, overrides);
+  await assert.rejects(
+    () => validateRelayPayloadScope(parseRelayBody({
+      func: hostFunc.toXDR("base64"),
+      auth: [expectedAuth.toXDR("base64")],
+    }), createMockRpc([]), NETWORK, overrides),
+    (err: unknown) => err instanceof RelayHttpError && err.errorCode === "FORBIDDEN_CONTRACT"
+  );
+  const sponsorUserArgs = [...routerArgs];
+  sponsorUserArgs[0] = new Address(SPONSOR_KP.publicKey()).toScVal();
+  const sponsorUserFunc = makeContractHostFn(
+    DEFAULT_TESTNET_VELOCE_ROUTER_ID,
+    "bridge_usdc",
+    sponsorUserArgs
+  );
+  const sponsorUserAuth = makeAddressAuthEntry(
+    SPONSOR_KP.publicKey(),
+    makeContractInvocation(
+      DEFAULT_TESTNET_VELOCE_ROUTER_ID,
+      "bridge_usdc",
+      sponsorUserArgs,
+      [makeContractInvocation(DEFAULT_USDC_SAC_ID, "transfer", [
+        sponsorUserArgs[0],
+        new Address(DEFAULT_TESTNET_VELOCE_ROUTER_ID).toScVal(),
+        amount,
+      ])]
+    )
+  );
+  await assert.rejects(
+    () => validateRelayPayloadScope(parseRelayBody({
+      func: sponsorUserFunc.toXDR("base64"),
+      auth: [sponsorUserAuth.toXDR("base64")],
+    }), createMockRpc(), NETWORK, { fallbackSecret: SPONSOR_KP.secret() }),
+    (err: unknown) => err instanceof RelayHttpError && err.errorCode === "FORBIDDEN_AUTH"
+  );
+
+  const wrongTransfer = makeAddressAuthEntry(
+    user,
+    makeContractInvocation(
+      DEFAULT_TESTNET_VELOCE_ROUTER_ID,
+      "bridge_usdc",
+      routerArgs,
+      [makeContractInvocation(DEFAULT_USDC_SAC_ID, "transfer", [
+        transferArgs[0], transferArgs[1], nativeToScVal(20_000_000n, { type: "i128" }),
+      ])]
+    )
+  );
+  const extraAuth = makeAddressAuthEntry(
+    user,
+    makeContractInvocation(DEFAULT_TESTNET_VELOCE_ROUTER_ID, "bridge_usdc", routerArgs)
+  );
+  const extraNestedCall = makeAddressAuthEntry(
+    user,
+    makeContractInvocation(
+      DEFAULT_TESTNET_VELOCE_ROUTER_ID,
+      "bridge_usdc",
+      routerArgs,
+      [
+        makeContractInvocation(DEFAULT_USDC_SAC_ID, "transfer", transferArgs),
+        makeContractInvocation(DEFAULT_USDC_SAC_ID, "approve", transferArgs),
+      ]
+    )
+  );
+  for (const auth of [[wrongTransfer], [expectedAuth, extraAuth], [extraNestedCall]]) {
+    await assert.rejects(
+      () => validateRelayPayloadScope(parseRelayBody({
+        func: hostFunc.toXDR("base64"),
+        auth: auth.map((entry) => entry.toXDR("base64")),
+      }), createMockRpc(), NETWORK, overrides),
+      (err: unknown) => err instanceof RelayHttpError && err.errorCode === "FORBIDDEN_AUTH"
+    );
+  }
+
+  const signedRouterTx = new TransactionBuilder(new Account(CALLER_KP.publicKey(), "1"), {
+    fee: BASE_FEE,
+    networkPassphrase: NETWORK,
+  })
+    .addOperation(Operation.invokeHostFunction({ func: hostFunc, auth: [expectedAuth] }))
+    .setTimeout(60)
+    .build();
+  signedRouterTx.sign(CALLER_KP);
+  await validateRelayPayloadScope(parseRelayBody({ xdr: signedRouterTx.toXDR() }),
+    createMockRpc(), NETWORK, overrides);
+
+  const missingAuthTx = new TransactionBuilder(new Account(CALLER_KP.publicKey(), "2"), {
+    fee: BASE_FEE,
+    networkPassphrase: NETWORK,
+  })
+    .addOperation(Operation.invokeHostFunction({ func: hostFunc, auth: [] }))
+    .setTimeout(60)
+    .build();
+  missingAuthTx.sign(CALLER_KP);
+  await assert.rejects(
+    () => validateRelayPayloadScope(parseRelayBody({ xdr: missingAuthTx.toXDR() }),
+      createMockRpc(), NETWORK, overrides),
+    (err: unknown) => err instanceof RelayHttpError && err.errorCode === "FORBIDDEN_AUTH"
+  );
+});
 
 function createMockRpc(smartAccountIds: string[] = [SMART_ACCOUNT_ID]): RpcServer {
   const allowed = new Set(smartAccountIds);
@@ -279,7 +440,7 @@ test("blocks { func, auth } nested / multi-entry SourceAccount or sponsor-target
   );
 });
 
-test("blocks empty auth: [] for all { func, auth } targets (USDC_SAC, DemoVault, SmartAccount, CreateContractV2) even without fallbackSecret", async () => {
+test("blocks empty auth: [] for all { func, auth } targets (USDC_SAC, DemoVault, SmartAccount, VeloceRouter, CreateContractV2) even without fallbackSecret", async () => {
   const mockRpc = createMockRpc();
   const usdcFunc = makeContractHostFn(DEFAULT_USDC_SAC_ID, "transfer", [
     new Address(SPONSOR_KP.publicKey()).toScVal(),
@@ -293,6 +454,11 @@ test("blocks empty auth: [] for all { func, auth } targets (USDC_SAC, DemoVault,
   const smartAccountFunc = makeContractHostFn(
     SMART_ACCOUNT_ID,
     "add_context_rule",
+    []
+  );
+  const routerBridgeFunc = makeContractHostFn(
+    DEFAULT_TESTNET_VELOCE_ROUTER_ID,
+    "bridge_usdc",
     []
   );
   const createFunc = xdr.HostFunction.hostFunctionTypeCreateContractV2(
@@ -310,7 +476,7 @@ test("blocks empty auth: [] for all { func, auth } targets (USDC_SAC, DemoVault,
     })
   );
 
-  for (const func of [usdcFunc, vaultFunc, smartAccountFunc, createFunc]) {
+  for (const func of [usdcFunc, vaultFunc, smartAccountFunc, routerBridgeFunc, createFunc]) {
     await assert.rejects(
       () =>
         validateRelayPayloadScope(
@@ -440,6 +606,36 @@ test("blocks { xdr } when inner tx source is sponsor, unsigned SourceAccount, or
       err instanceof RelayHttpError &&
       err.status === 400 &&
       err.errorCode === "INVALID_XDR"
+  );
+});
+
+test("signed XDR mode cannot use router scope for a non-bridge method", async () => {
+  const hostFunc = makeContractHostFn(DEFAULT_TESTNET_VELOCE_ROUTER_ID, "bump_instance_ttl", []);
+  const tx = new TransactionBuilder(new Account(CALLER_KP.publicKey(), "1"), {
+    fee: BASE_FEE,
+    networkPassphrase: NETWORK,
+  })
+    .addOperation(Operation.invokeHostFunction({
+      func: hostFunc,
+      auth: [makeAddressAuthEntry(
+        SMART_ACCOUNT_ID,
+        makeContractInvocation(DEFAULT_TESTNET_VELOCE_ROUTER_ID, "bump_instance_ttl", [])
+      )],
+    }))
+    .setTimeout(60)
+    .build();
+  tx.sign(CALLER_KP);
+
+  await assert.rejects(
+    () => validateRelayPayloadScope(
+      parseRelayBody({ xdr: tx.toXDR() }),
+      createMockRpc(),
+      NETWORK,
+      { fallbackSecret: SPONSOR_KP.secret() }
+    ),
+    (err: unknown) => err instanceof RelayHttpError &&
+      err.status === 403 &&
+      (err.errorCode === "FORBIDDEN_OPERATION" || err.errorCode === "FORBIDDEN_AUTH")
   );
 });
 
@@ -1080,4 +1276,43 @@ test("blocks unsigned { xdr } even without SourceAccount creds and enforces spon
       err.status === 500 &&
       err.errorCode === "INVALID_CONFIG"
   );
+});
+
+test("session endpoint persists and deduplicates confirmed CCTP bridge events", async () => {
+  const txHash = randomBytes(32).toString("hex");
+  const post = () => sessionPost(new NextRequest("http://localhost/api/veloce/session", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      smartAccountId: SMART_ACCOUNT_ID,
+      cctpBurnTxHash: txHash,
+      cctpSourceDomain: 27,
+      event: {
+        kind: "cctp_bridge_initiated",
+        title: "Stellar to Base Sepolia: 1 USDC",
+        detail: "Confirmed bridge invocation.",
+        txHash,
+        ledger: 987,
+        status: "success",
+      },
+    }),
+  }));
+
+  const first = await post();
+  const second = await post();
+  assert.equal(first.status, 200);
+  assert.equal(second.status, 200);
+
+  const listed = await sessionGet(new NextRequest(
+    `http://localhost/api/veloce/session?smartAccountId=${SMART_ACCOUNT_ID}`
+  ));
+  const payload = await listed.json() as {
+    data?: { sessions?: Array<{ events?: Array<{ kind: string; txHash?: string; ledger?: number }> }> };
+  };
+  const events = payload.data?.sessions?.[0]?.events ?? [];
+  const bridgeEvents = events.filter(
+    (event) => event.kind === "cctp_bridge_initiated" && event.txHash === txHash
+  );
+  assert.equal(bridgeEvents.length, 1);
+  assert.equal(bridgeEvents[0]?.ledger, 987);
 });

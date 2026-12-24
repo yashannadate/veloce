@@ -20,6 +20,7 @@ const VALID_EVENT_KINDS = new Set<SessionEventKind>([
   "attack_blocked",
   "rules_revoked",
   "cctp_resumed",
+  "cctp_bridge_initiated",
   "sep_previewed",
 ]);
 

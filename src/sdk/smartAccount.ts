@@ -23,6 +23,7 @@ import {
   type SmartAccountConfig,
   type TransactionResult,
 } from "smart-account-kit";
+import { DEFAULT_TESTNET_VELOCE_ROUTER_ID } from "@/lib/veloceRouter";
 
 /**
  * Canonical OpenZeppelin stellar-accounts v0.7.3 smart-account WASM hash
@@ -69,6 +70,7 @@ export interface VeloceEnvironmentConfig {
   usdcTokenId: string;
   demoVaultId: string;
   recipientPolicyId: string;
+  routerContractId: string;
   nativeXlmSacId: string;
   relayerUrl: string;
 }
@@ -231,6 +233,10 @@ export function getVeloceEnvConfig(
       overrides.recipientPolicyId ??
       process.env.NEXT_PUBLIC_RECIPIENT_POLICY_CONTRACT_ID ??
       DEFAULT_RECIPIENT_POLICY_ID,
+    routerContractId:
+      overrides.routerContractId ??
+      process.env.NEXT_PUBLIC_VELOCE_ROUTER_CONTRACT_ID ??
+      DEFAULT_TESTNET_VELOCE_ROUTER_ID,
     nativeXlmSacId:
       overrides.nativeXlmSacId ??
       process.env.NEXT_PUBLIC_NATIVE_XLM_SAC_ID ??
