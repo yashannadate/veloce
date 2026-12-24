@@ -3,6 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 
+import type { StealthAnnouncementRecord } from "./stealth";
+
 export type SessionEventKind =
   | "wallet_created"
   | "wallet_reconnected"
@@ -58,6 +60,7 @@ const DB_FILE_PATH = path.join(os.tmpdir(), "veloce-public-sessions.json");
 const DB_TEMP_PATH = `${DB_FILE_PATH}.${process.pid}.tmp`;
 const MAX_STORED_SESSIONS = 100;
 const MAX_EVENTS_PER_SESSION = 50;
+const MAX_STEALTH_ANNOUNCEMENTS = 500;
 
 const globalStore = globalThis as unknown as {
   __velocePublicSessions?: Map<string, PublicVeloceSessionRecord>;
@@ -65,6 +68,8 @@ const globalStore = globalThis as unknown as {
   __veloceRelayIntents?: Map<string, RelayIntentRecord>;
   __veloceRelayIntentLoaded?: boolean;
   __veloceDailyRelaySpend?: Map<string, bigint>;
+  __veloceStealthAnnouncements?: StealthAnnouncementRecord[];
+  __veloceStealthLoaded?: boolean;
   __veloceDbWriteQueue?: Promise<void>;
 };
 
@@ -79,12 +84,17 @@ export interface RelayIntentRecord {
   updatedAt: string;
 }
 
-function persistDatabase(sessions: Map<string, PublicVeloceSessionRecord>, intents: Map<string, RelayIntentRecord>): void {
+function persistDatabase(
+  sessions: Map<string, PublicVeloceSessionRecord>,
+  intents: Map<string, RelayIntentRecord>,
+  announcements: StealthAnnouncementRecord[] = globalStore.__veloceStealthAnnouncements ?? []
+): void {
   const spend = globalStore.__veloceDailyRelaySpend ?? new Map<string, bigint>();
   const payload = JSON.stringify({
     sessions: Array.from(sessions.values()).slice(-MAX_STORED_SESSIONS),
     relayIntents: Array.from(intents.values()).slice(-5_000),
     dailySponsorSpend: Object.fromEntries(spend.entries().map(([day, amount]) => [day, amount.toString()])),
+    stealthAnnouncements: announcements.slice(0, MAX_STEALTH_ANNOUNCEMENTS),
   }, null, 2);
   fs.writeFileSync(DB_TEMP_PATH, payload, { encoding: "utf8", mode: 0o600 });
   fs.renameSync(DB_TEMP_PATH, DB_FILE_PATH);
@@ -148,9 +158,41 @@ async function withRelayIntentLock<T>(work: () => T | Promise<T>): Promise<T> {
   }
 }
 
+function getStealthAnnouncementList(): StealthAnnouncementRecord[] {
+  if (!globalStore.__veloceStealthAnnouncements) {
+    globalStore.__veloceStealthAnnouncements = [];
+  }
+  if (!globalStore.__veloceStealthLoaded) {
+    globalStore.__veloceStealthLoaded = true;
+    try {
+      if (fs.existsSync(DB_FILE_PATH)) {
+        const parsed = JSON.parse(fs.readFileSync(DB_FILE_PATH, "utf8")) as {
+          stealthAnnouncements?: StealthAnnouncementRecord[];
+        };
+        if (Array.isArray(parsed.stealthAnnouncements)) {
+          globalStore.__veloceStealthAnnouncements = parsed.stealthAnnouncements.filter(
+            (row): row is StealthAnnouncementRecord =>
+              Boolean(
+                row &&
+                  typeof row === "object" &&
+                  typeof row.ephemeralPubKey === "string" &&
+                  typeof row.viewTag === "string" &&
+                  typeof row.stealthAddress === "string" &&
+                  typeof row.burnTxHash === "string"
+              )
+          );
+        }
+      }
+    } catch {
+      // Ignore corrupt temp cache cleanly.
+    }
+  }
+  return globalStore.__veloceStealthAnnouncements;
+}
+
 function persistCurrentDatabase(): void {
   const sessions = globalStore.__velocePublicSessions ?? new Map<string, PublicVeloceSessionRecord>();
-  persistDatabase(sessions, getRelayIntentMap());
+  persistDatabase(sessions, getRelayIntentMap(), getStealthAnnouncementList());
 }
 
 export async function claimRelayIntent(input: Omit<RelayIntentRecord, "state" | "createdAt" | "updatedAt">): Promise<
@@ -249,7 +291,7 @@ function getSessionMap(): Map<string, PublicVeloceSessionRecord> {
 
 function flushSessionMap(map: Map<string, PublicVeloceSessionRecord>): void {
   try {
-    persistDatabase(map, getRelayIntentMap());
+    persistDatabase(map, getRelayIntentMap(), getStealthAnnouncementList());
   } catch {
     // Non-fatal in read-only or serverless environments.
   }
@@ -266,9 +308,83 @@ export function assertNoSecretMaterial(payload: unknown): void {
       "Refusing to persist Stellar secret seeds (S...) to session API storage."
     );
   }
-  if (/"(sessionSecret|privateKeyJwk|DEPLOYER_SECRET|OZ_RELAYER_API_KEY)"/.test(serialized)) {
+  if (
+    /"(sessionSecret|privateKeyJwk|DEPLOYER_SECRET|OZ_RELAYER_API_KEY|spendPrivKey|viewPrivKey|stealthPrivateKey|privateKey|secret)"/.test(
+      serialized
+    )
+  ) {
     throw new Error("Refusing to accept private key material on session endpoint.");
   }
+}
+
+export function listStealthAnnouncements(): StealthAnnouncementRecord[] {
+  return [...getStealthAnnouncementList()];
+}
+
+export function publishStealthAnnouncement(input: {
+  ephemeralPubKey: string;
+  viewTag: string;
+  stealthAddress: string;
+  burnTxHash: string;
+  amountUsdc: string;
+  timestamp?: string;
+}): StealthAnnouncementRecord {
+  assertNoSecretMaterial(input);
+
+  const ephemeralPubKey = input.ephemeralPubKey.trim();
+  const viewTag = input.viewTag.trim().toLowerCase();
+  const stealthAddress = input.stealthAddress.trim();
+  const burnTxHash = input.burnTxHash.trim();
+  const amountUsdc = input.amountUsdc.trim();
+
+  if (!/^0x(02|03)[0-9a-fA-F]{64}$/.test(ephemeralPubKey)) {
+    throw new Error("Invalid compressed secp256k1 ephemeralPubKey (expected 0x02/03...).");
+  }
+  if (!/^0x[0-9a-fA-F]{2}$/.test(viewTag)) {
+    throw new Error("Invalid 1-byte stealth viewTag (expected 0xHH).");
+  }
+  if (!/^0x[0-9a-fA-F]{40}$/.test(stealthAddress)) {
+    throw new Error("Invalid Base Sepolia stealthAddress (expected 0x...).");
+  }
+  if (!/^(0x)?[0-9a-fA-F]{64}$/.test(burnTxHash)) {
+    throw new Error("Invalid burnTxHash (expected 64-hex hash).");
+  }
+  if (!/^\d+(?:\.\d{1,7})?$/.test(amountUsdc)) {
+    throw new Error("Invalid amountUsdc for stealth announcement.");
+  }
+
+  const list = getStealthAnnouncementList();
+  const existing = list.find(
+    (row) =>
+      row.burnTxHash.toLowerCase() === burnTxHash.toLowerCase() &&
+      row.stealthAddress.toLowerCase() === stealthAddress.toLowerCase()
+  );
+  if (existing) {
+    return existing;
+  }
+
+  const record: StealthAnnouncementRecord = {
+    id: crypto.randomUUID(),
+    ephemeralPubKey: `0x${ephemeralPubKey.slice(2).toLowerCase()}`,
+    viewTag,
+    stealthAddress,
+    burnTxHash,
+    amountUsdc,
+    timestamp: input.timestamp ?? new Date().toISOString(),
+  };
+
+  const next = [record, ...list].slice(0, MAX_STEALTH_ANNOUNCEMENTS);
+  globalStore.__veloceStealthAnnouncements = next;
+  persistCurrentDatabase();
+  return record;
+}
+
+export async function resetStealthAnnouncementsForTests(): Promise<void> {
+  await withRelayIntentLock(() => {
+    globalStore.__veloceStealthAnnouncements = [];
+    globalStore.__veloceStealthLoaded = true;
+    persistCurrentDatabase();
+  });
 }
 
 export function listPublicSessions(smartAccountId?: string): PublicVeloceSessionRecord[] {

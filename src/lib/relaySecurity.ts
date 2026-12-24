@@ -14,7 +14,7 @@ import {
   BASE_SEPOLIA_CCTP_DOMAIN,
   BASE_SEPOLIA_CCTP_FINALITY_THRESHOLD,
   DEFAULT_TESTNET_VELOCE_ROUTER_ID,
-} from "@/lib/veloceRouter";
+} from "./veloceRouter.ts";
 
 export const DEFAULT_SMART_ACCOUNT_WASM_HASH =
   "203e2970d9fed24fb5fca2e0aeebb3c1e4648b76dd6601567178e6474c9fec6f";
@@ -30,13 +30,20 @@ export type RelayRequestBody =
   | { mode: "xdr"; xdr: string; intentId?: string };
 
 export class RelayHttpError extends Error {
+  readonly status: number;
+  readonly errorCode: string;
+  readonly details?: unknown;
+
   constructor(
     message: string,
-    readonly status: number,
-    readonly errorCode: string,
-    readonly details?: unknown
+    status: number,
+    errorCode: string,
+    details?: unknown
   ) {
     super(message);
+    this.status = status;
+    this.errorCode = errorCode;
+    this.details = details;
   }
 }
 

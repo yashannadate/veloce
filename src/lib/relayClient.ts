@@ -186,6 +186,8 @@ const DEFINITIVE_PRE_SUBMISSION_REJECTIONS = new Set([
   "SIMULATION_FAILED",
   "INVALID_CONFIG",
   "UNAUTHORIZED",
+  "INVALID_QUOTE",
+  "QUOTE_EXPIRED",
 ]);
 
 /** Runs secondary work after an authoritative confirmation without changing that outcome. */
@@ -369,7 +371,14 @@ export async function submitFuncAuthViaRelayWithOutcome(
   hostFunc: xdr.HostFunction,
   authEntries: xdr.SorobanAuthorizationEntry[],
   fetchImpl: typeof fetch = fetch,
-  options: { routerBridgeIntent?: boolean; storage?: IntentStorage; intentId?: string; smartAccountId?: string } = {}
+  options: {
+    routerBridgeIntent?: boolean;
+    storage?: IntentStorage;
+    intentId?: string;
+    smartAccountId?: string;
+    endpoint?: string;
+    extraBody?: Record<string, unknown>;
+  } = {}
 ): Promise<RelaySubmissionOutcome> {
   const storage = options.storage ?? getBrowserStorage();
   let storageKey: string | undefined;
@@ -463,11 +472,12 @@ export async function submitFuncAuthViaRelayWithOutcome(
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 90_000);
   try {
-    res = await fetchImpl("/api/veloce/relay", {
+    res = await fetchImpl(options.endpoint ?? "/api/veloce/relay", {
       method: "POST",
       headers: { "content-type": "application/json" },
       signal: controller.signal,
       body: JSON.stringify({
+        ...(options.extraBody ?? {}),
         func: hostFunc.toXdr("base64"),
         auth: authEntries.map((entry) => entry.toXdr("base64")),
         intentId: options.intentId,
