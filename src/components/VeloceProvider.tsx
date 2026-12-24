@@ -18,6 +18,7 @@ import {
   executeOwnerRouterBridge,
   executeOwnerWithdraw,
   executeSessionAtomicDeposit,
+  extractAuthErrorSummary,
   fetchRelayerHealth,
   fetchSmartAccountSnapshot,
   formatStroopsToUsdc,
@@ -27,12 +28,15 @@ import {
   reconnectBrowserPasskeyWallet,
   revokeSessionDualRules,
   rotateBrowserSessionSigner,
+  ruleMatchesSessionPublicKey,
+  shortAddress,
   usdcAmountToStroops,
   type BrowserSessionSignerState,
   type RelayerHealthStatus,
   type SmartAccountSnapshot,
 } from "@/lib/orchestrator";
 import type { PublicSessionEvent } from "@/lib/db";
+import { clearActiveFailedBridgeIntent, hasMatchingPublicEvent, runPostConfirmationTasks, subscribeToBridgeIntents } from "@/lib/relayClient";
 import type { VeloceTabKey } from "@/sdk/VeloceModal";
 
 const DEFAULT_DEMO_ACCOUNT =
@@ -47,6 +51,12 @@ type ErrorActionContext =
   | "security"
   | "ttl";
 
+function redactAndShortenMessage(raw: string): string {
+  return raw
+    .replace(/\bS[A-Z2-7]{55}\b/g, "[REDACTED]")
+    .replace(/\b([CG][A-Z2-7]{55})\b/g, (m) => shortAddress(m, 4, 4));
+}
+
 function sanitizeUiError(
   err: unknown,
   fallback: string,
@@ -54,6 +64,9 @@ function sanitizeUiError(
 ): string {
   const raw = err instanceof Error ? err.message : String(err ?? "");
   if (!raw) return fallback;
+  if (/Session key changed or policy not active/i.test(raw)) {
+    return "Session key changed or policy not active—click Re-Authorize Policy on /policy.";
+  }
   if (
     /FEE_LIMIT_EXCEEDED|exceeds elevated cap|resource fee .* exceeds|HTTP 413/i.test(
       raw
@@ -69,6 +82,9 @@ function sanitizeUiError(
   }
   if (/No WebAuthn passkey|CREDENTIAL_NOT_FOUND|CredentialNotFound/i.test(raw)) {
     return "No saved passkey wallet found in this browser. Create a passkey wallet first.";
+  }
+  if (/FORBIDDEN_AUTH|FORBIDDEN_CONTRACT|FORBIDDEN_OPERATION|INVALID_XDR/i.test(raw)) {
+    return `Relayer blocked transaction: ${redactAndShortenMessage(raw).slice(0, 180)}`;
   }
   if (
     actionContext === "deposit" &&
@@ -87,8 +103,27 @@ function sanitizeUiError(
   if (/PolicyExpired|Error\(Contract,\s*#13\b\)|Session expired \(/i.test(raw)) {
     return "Your spending policy window has expired. Authorize a fresh policy to continue.";
   }
-  if (/InsufficientBalance|resulting balance|insufficient.*balance/i.test(raw)) {
-    return "Insufficient USDC balance for this operation.";
+  if (
+    /NoAuthenticatedSigners|Error\(Contract,\s*#5\b\)|SignerNotFound|Error\(Contract,\s*#2004\b\)|InvalidAction|Error\(Auth/i.test(
+      raw
+    )
+  ) {
+    const summary = extractAuthErrorSummary(raw);
+    return `Session authorization rejected (${summary}). Session key changed or policy not active—click Re-Authorize Policy on /policy.`;
+  }
+  if (
+    /NotInstalled|Error\(Contract,\s*#2\b\)|ContextRuleNotFound|Error\(Contract,\s*#3000\b\)/i.test(
+      raw
+    )
+  ) {
+    return "Spending policy rule is not active on-chain—click Re-Authorize Policy on /policy.";
+  }
+  if (
+    /InsufficientBalance|resulting balance|balance is not sufficient|Error\(Contract,\s*#10\b\)|insufficient.*balance/i.test(
+      raw
+    )
+  ) {
+    return "Insufficient USDC balance in your Passkey Wallet for this deposit.";
   }
   if (/Failed to fetch|NetworkError|ECONNREFUSED|ETIMEDOUT|timeout/i.test(raw)) {
     return "Network request to Stellar Testnet failed or timed out. Please check your connection and retry.";
@@ -99,14 +134,20 @@ function sanitizeUiError(
   if (/Enter a valid|must be greater than zero|valid smart account/i.test(raw)) {
     return raw;
   }
-  // Never surface raw C.../G.../S... addresses, XDR, or HostError traces in the UI.
+  const cleaned = redactAndShortenMessage(raw);
   if (
-    /\b[CGS][A-Z2-7]{20,}\b/.test(raw) ||
-    /HostError|Error\(|trapped|XDR|stack/i.test(raw)
+    actionContext === "deposit" &&
+    (/Deposit simulation failed|Soroban RPC simulation failed|Relayer submission failed|failed on-chain/i.test(
+      cleaned
+    ) ||
+      cleaned.length <= 200)
   ) {
+    return cleaned.slice(0, 200);
+  }
+  if (/\b[CGS][A-Z2-7]{20,}\b/.test(cleaned) || /stack|XDR/i.test(cleaned)) {
     return fallback;
   }
-  return raw.length > 160 ? fallback : raw;
+  return cleaned.length > 180 ? `${cleaned.slice(0, 177)}...` : cleaned;
 }
 
 export interface ActionBanner {
@@ -128,6 +169,7 @@ interface VeloceContextValue {
   kit: SmartAccountKit | null;
   smartAccountId: string;
   isOwnerConnected: boolean;
+  sessionKeyMatchesPolicy: boolean;
   snapshot: SmartAccountSnapshot | null;
   sessionSigner: BrowserSessionSignerState;
   liveEvents: PublicSessionEvent[];
@@ -158,6 +200,7 @@ interface VeloceContextValue {
     recipientEvmAddress: string;
     maxCctpFeeUsdc: string;
   }) => Promise<void>;
+  clearFailedBridgeIntentAction: () => void;
   renewVaultStorageAction: () => Promise<void>;
   rotateSessionKeyAction: () => void;
 }
@@ -188,6 +231,7 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
   const isSyncingRef = useRef(false);
   const busyActionRef = useRef<string | null>(null);
   const kitRef = useRef<SmartAccountKit | null>(null);
+  const sessionPubRef = useRef<string>("");
 
   useEffect(() => {
     busyActionRef.current = busyAction;
@@ -197,6 +241,25 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
     kitRef.current = kit;
   }, [kit]);
 
+  useEffect(() => {
+    sessionPubRef.current = sessionSigner.publicKey;
+  }, [sessionSigner.publicKey]);
+
+  useEffect(() => {
+    if (!smartAccountId) return;
+    return subscribeToBridgeIntents(smartAccountId, (intent) => {
+      if (intent.txHash) setLastTxHash(intent.txHash);
+      if (intent.state === "submitted" || intent.state === "unknown") {
+        setBanner({
+          tone: "info",
+          title: "Pending / Unresolved",
+          detail: "Another tab updated this bridge intent. Reconcile its transaction status before starting another payment.",
+          txHash: intent.txHash,
+        });
+      }
+    });
+  }, [smartAccountId]);
+
   const pushEvent = useCallback(
     (evt: Omit<PublicSessionEvent, "id" | "timestamp">) => {
       const next: PublicSessionEvent = {
@@ -204,7 +267,12 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
         id: `${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
         timestamp: new Date().toISOString(),
       };
-      setLiveEvents((prev) => [next, ...prev].slice(0, 40));
+      setLiveEvents((prev) => {
+        if (hasMatchingPublicEvent(prev, next)) {
+          return prev;
+        }
+        return [next, ...prev].slice(0, 40);
+      });
     },
     []
   );
@@ -230,11 +298,13 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
             kit: activeKit,
             preferredUsdcRuleId,
             preferredVaultRuleId,
+            sessionPublicKey: sessionPubRef.current || undefined,
           });
           setSnapshot(snap);
           setLastSyncedAt(new Date().toISOString());
         } catch {
           // Non-fatal fallback when Testnet RPC snapshot read is temporarily unavailable.
+          console.warn("Veloce wallet snapshot refresh failed");
         }
         try {
           const res = await fetch(
@@ -251,6 +321,7 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
           }
         } catch {
           // Non-fatal local session log fallback.
+          console.warn("Veloce session activity refresh failed");
         }
       } finally {
         isSyncingRef.current = false;
@@ -264,7 +335,9 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
     let active = true;
     void Promise.resolve().then(() => {
       if (!active) return;
-      setSessionSigner(getOrCreateBrowserSessionSigner());
+      const signer = getOrCreateBrowserSessionSigner();
+      sessionPubRef.current = signer.publicKey;
+      setSessionSigner(signer);
       const saved = readLastConnectedWalletMeta();
       const initialAccount = saved?.smartAccountId || DEFAULT_DEMO_ACCOUNT;
       setSmartAccountId(initialAccount);
@@ -574,6 +647,15 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
     }
   }, [kit, smartAccountId, snapshot, sessionSigner.publicKey, loadSnapshot, pushEvent]);
 
+  const sessionKeyMatchesPolicy = Boolean(
+    snapshot?.usdcRule &&
+      snapshot?.vaultRule &&
+      snapshot.policyConfig.installed &&
+      sessionSigner.secret &&
+      ruleMatchesSessionPublicKey(snapshot.usdcRule, sessionSigner.publicKey) &&
+      ruleMatchesSessionPublicKey(snapshot.vaultRule, sessionSigner.publicKey)
+  );
+
   const sessionDepositAction = useCallback(
     async (amountUsdc: string) => {
       if (
@@ -586,10 +668,54 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
           tone: "error",
           title: "Active Policy Required",
           detail:
-            "Authorize a spending policy first before executing automated deposits.",
+            "Session key changed or policy not active—click Re-Authorize Policy on /policy.",
         });
         return;
       }
+      if (!sessionKeyMatchesPolicy) {
+        setBanner({
+          tone: "error",
+          title: "Session Key Mismatch",
+          detail:
+            "Session key changed or policy not active—click Re-Authorize Policy on /policy.",
+        });
+        return;
+      }
+
+      let requestedStroops: bigint;
+      try {
+        requestedStroops = usdcAmountToStroops(amountUsdc);
+      } catch (err) {
+        setBanner({
+          tone: "error",
+          title: "Invalid Deposit Amount",
+          detail: sanitizeUiError(err, "Enter a valid positive USDC amount.", "deposit"),
+        });
+        return;
+      }
+
+      if (snapshot.usdcBalanceStroops < requestedStroops) {
+        setBanner({
+          tone: "error",
+          title: "Insufficient Wallet USDC",
+          detail: `Insufficient USDC balance in your Passkey Wallet ($${formatStroopsToUsdc(snapshot.usdcBalanceStroops, 2)} available for a $${amountUsdc} deposit).`,
+        });
+        return;
+      }
+
+      const remainingCap =
+        snapshot.policyConfig.maxCapStroops > snapshot.policyConfig.spentStroops
+          ? snapshot.policyConfig.maxCapStroops - snapshot.policyConfig.spentStroops
+          : 0n;
+      if (requestedStroops > remainingCap) {
+        setBanner({
+          tone: "error",
+          title: "Spending Cap Exceeded",
+          detail: `Requested deposit exceeds your remaining spending policy cap ($${formatStroopsToUsdc(remainingCap, 2)} remaining).`,
+        });
+        return;
+      }
+
       setBusyAction("sessionDeposit");
       setBanner(null);
       try {
@@ -604,6 +730,8 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
           usdcRuleId: snapshot.usdcRule.id,
           vaultRuleId: snapshot.vaultRule.id,
           expiryLedger,
+          usdcRule: snapshot.usdcRule,
+          vaultRule: snapshot.vaultRule,
         });
         setLastTxHash(res.txHash);
         await loadSnapshot(
@@ -632,7 +760,7 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
           title: "Automated Deposit Failed",
           detail: sanitizeUiError(
             err,
-            "Could not complete automated deposit. Verify USDC balance and active policy cap.",
+            "Automated deposit failed. Check your session authorization, wallet USDC balance, and relayer connection.",
             "deposit"
           ),
         });
@@ -640,7 +768,15 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
         setBusyAction(null);
       }
     },
-    [smartAccountId, snapshot, sessionSigner.secret, kit, loadSnapshot, pushEvent]
+    [
+      smartAccountId,
+      snapshot,
+      sessionKeyMatchesPolicy,
+      sessionSigner.secret,
+      kit,
+      loadSnapshot,
+      pushEvent,
+    ]
   );
 
   const runSecurityCheckAction = useCallback(
@@ -800,12 +936,21 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
     [kit, smartAccountId, loadSnapshot, pushEvent]
   );
 
+  const clearFailedBridgeIntentAction = useCallback(() => {
+    if (!smartAccountId || !clearActiveFailedBridgeIntent(smartAccountId)) {
+      setBanner({ tone: "info", title: "Bridge Intent Not Cleared", detail: "Only a locally recorded, verified failed bridge intent can be cleared. Pending or unknown transaction hashes remain locked for reconciliation." });
+      return;
+    }
+    setBanner({ tone: "info", title: "Failed Bridge Intent Cleared", detail: "You can now intentionally prepare a new bridge payment." });
+  }, [smartAccountId]);
+
   const routerBridgeAction = useCallback(
     async (params: {
       amountUsdc: string;
       recipientEvmAddress: string;
       maxCctpFeeUsdc: string;
     }) => {
+      if (busyActionRef.current) return;
       if (!kit || !kit.isConnected || kit.contractId !== smartAccountId) {
         setBanner({
           tone: "error",
@@ -840,12 +985,13 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
         setBanner({
           tone: "error",
           title: "Insufficient Wallet USDC",
-          detail: `Passkey Wallet has ${formatStroopsToUsdc(snapshot.usdcBalanceStroops, 2)} available for this bridge.`,
+          detail: `Passkey Wallet has $${formatStroopsToUsdc(snapshot.usdcBalanceStroops, 2)} available for this bridge.`,
         });
         return;
       }
 
       setBusyAction("routerBridge");
+      busyActionRef.current = "routerBridge";
       setBanner(null);
       try {
         const result = await executeOwnerRouterBridge({
@@ -860,7 +1006,7 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
           setBanner({
             tone: "info",
             title: "Bridge Transaction Pending",
-            detail: `${result.outcome.message} Do not retry this bridge while its outcome is unresolved.`,
+            detail: `${result.outcome.message} Keep the same bridge details and select the button again to reconcile; no new submission occurs while this intent is unresolved.`,
             txHash: result.outcome.txHash,
           });
           return;
@@ -869,7 +1015,7 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
           setBanner({
             tone: "error",
             title: "Bridge Outcome Unknown",
-            detail: `${result.outcome.message} Do not retry until this transaction is reconciled.`,
+            detail: `${result.outcome.message} Keep the same bridge details and select the button again to reconcile; no new submission occurs while this intent is unresolved.`,
             txHash: result.outcome.txHash,
           });
           return;
@@ -883,38 +1029,44 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
           });
           return;
         }
-        await loadSnapshot(smartAccountId, kit);
-        pushEvent({
-          kind: "cctp_bridge_initiated",
-          title: `Stellar to Base Sepolia: ${params.amountUsdc} USDC`,
-          detail: `Passkey-authorized VeloceRouter call accepted for ${params.recipientEvmAddress}.`,
-          txHash: result.outcome.txHash,
-          ledger: result.outcome.ledger,
-          status: "success",
-        });
-        setBanner({
-          tone: "success",
-          title: "CCTP Bridge Initiated",
-          detail:
-            "VeloceRouter accepted the Stellar Testnet burn request. Track Circle attestation before destination settlement.",
-          txHash: result.outcome.txHash,
-        });
+        const confirmedOutcome = result.outcome;
+        if (confirmedOutcome.status !== "confirmed") return;
+        await runPostConfirmationTasks(confirmedOutcome, [
+          () => loadSnapshot(smartAccountId, kit),
+          () => pushEvent({
+            kind: "cctp_bridge_initiated",
+            title: `Stellar Burn Confirmed: ${params.amountUsdc} USDC`,
+            detail: `VeloceRouter burn confirmed on Stellar Testnet for ${params.recipientEvmAddress}; Circle attestation and destination settlement are separate pending steps.`,
+            txHash: confirmedOutcome.txHash,
+            ledger: confirmedOutcome.ledger,
+            status: "success",
+          }),
+          () => setBanner({
+            tone: "success",
+            title: "Stellar Burn Confirmed",
+            detail:
+              "VeloceRouter accepted the Stellar Testnet burn request. Track Circle attestation before destination settlement.",
+            txHash: confirmedOutcome.txHash,
+          }),
+        ]);
       } catch (err) {
         setBanner({
           tone: "error",
-          title: "CCTP Bridge Failed",
+          title: "Bridge Preparation Failed",
           detail: sanitizeUiError(
             err,
-            "Could not prepare or submit the passkey-authorized VeloceRouter call.",
+            "Could not prepare or authorize the VeloceRouter bridge request.",
             "bridge"
           ),
         });
       } finally {
+        busyActionRef.current = null;
         setBusyAction(null);
       }
     },
     [kit, smartAccountId, snapshot, loadSnapshot, pushEvent]
   );
+
   const renewVaultStorageAction = useCallback(async () => {
     if (!kit || !kit.isConnected || kit.contractId !== smartAccountId) {
       setBanner({
@@ -985,6 +1137,7 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
         kit,
         smartAccountId,
         isOwnerConnected,
+        sessionKeyMatchesPolicy,
         snapshot,
         sessionSigner,
         liveEvents,
@@ -1009,6 +1162,7 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
         runSecurityCheckAction,
         ownerWithdrawAction,
         routerBridgeAction,
+        clearFailedBridgeIntentAction,
         renewVaultStorageAction,
         rotateSessionKeyAction,
       }}

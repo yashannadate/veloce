@@ -363,7 +363,7 @@ export default function HomePage() {
     <VeloceShell>
       {/* 1. Hero Section (2-Column Split) */}
       <VStack as="section" width="100%" className="bg-white py-14 sm:py-20">
-        <VStack className="mx-auto w-full max-w-[1220px] px-4 sm:px-6 lg:px-8">
+        <VStack className="mx-auto w-full max-w-[1220px] px-4 sm:px-6">
           <Grid
             columns={{ minWidth: 320, max: 2 }}
             gap={10}
@@ -390,9 +390,9 @@ export default function HomePage() {
 
               <Heading
                 level={1}
-                className="text-[44px] font-normal leading-[1.06] tracking-[-0.03em] text-[#111113] sm:text-[54px]"
+                className="text-[44px] font-normal leading-[1.12] tracking-[-0.03em] text-[#111113] sm:text-[54px]"
               >
-                <VStack className="overflow-hidden">
+                <VStack className="overflow-hidden pb-2 -mb-2">
                   <MotionVStack
                     initial={{ opacity: 0, y: "105%" }}
                     animate={{ opacity: 1, y: "0%" }}
@@ -404,11 +404,11 @@ export default function HomePage() {
                     className="will-change-transform"
                   >
                     <Text as="span" type="inherit">
-                      Build products that hold,
+                      Build products that hold, move,
                     </Text>
                   </MotionVStack>
                 </VStack>
-                <VStack className="overflow-hidden">
+                <VStack className="overflow-hidden pb-3 -mb-3">
                   <MotionVStack
                     initial={{ opacity: 0, y: "105%" }}
                     animate={{ opacity: 1, y: "0%" }}
@@ -419,8 +419,8 @@ export default function HomePage() {
                     }}
                     className="will-change-transform"
                   >
-                    <Text as="span" type="inherit">
-                      move, and protect digital assets
+                    <Text as="span" type="inherit" className="text-neutral-400">
+                      and protect digital assets
                     </Text>
                   </MotionVStack>
                 </VStack>
@@ -893,7 +893,7 @@ export default function HomePage() {
           viewport={{ once: true, amount: 0.15 }}
           transition={{ duration: 0.42, ease: [0.22, 1, 0.36, 1] }}
           gap={8}
-          className="mx-auto w-full max-w-[1220px] px-4 will-change-transform sm:px-6 lg:px-8"
+          className="mx-auto w-full max-w-[1220px] px-4 will-change-transform sm:px-6"
         >
           <VStack gap={2} className="max-w-2xl">
             <Text
@@ -905,9 +905,12 @@ export default function HomePage() {
             </Text>
             <Heading
               level={2}
-              className="text-3xl font-normal leading-[1.12] tracking-[-0.03em] text-[#060615] sm:text-4xl"
+              className="text-3xl font-normal leading-[1.12] tracking-[-0.03em] text-[#111113] sm:text-4xl"
             >
-              Verifiable custody, bounded sessions, and unified funding
+              Verifiable custody, bounded sessions,{" "}
+              <Text as="span" type="inherit" className="text-neutral-400">
+                and unified funding
+              </Text>
             </Heading>
           </VStack>
 
@@ -953,14 +956,17 @@ export default function HomePage() {
           viewport={{ once: true, amount: 0.15 }}
           transition={{ duration: 0.42, ease: [0.22, 1, 0.36, 1] }}
           gap={8}
-          className="mx-auto w-full max-w-[1220px] px-4 will-change-transform sm:px-6 lg:px-8"
+          className="mx-auto w-full max-w-[1220px] px-4 will-change-transform sm:px-6"
         >
           <VStack gap={2} className="max-w-2xl">
             <Heading
               level={2}
-              className="text-3xl font-normal leading-[1.12] tracking-[-0.03em] text-[#060615] sm:text-4xl"
+              className="text-3xl font-normal leading-[1.12] tracking-[-0.03em] text-[#111113] sm:text-4xl"
             >
-              Easily deploy, protect, and automate across your stack
+              Easily deploy, protect,{" "}
+              <Text as="span" type="inherit" className="text-neutral-400">
+                and automate across your stack
+              </Text>
             </Heading>
             <Text className="text-base text-[#475569]">
               Inspect each live capability inside our interactive workspace.
@@ -1296,7 +1302,7 @@ export default function HomePage() {
           viewport={{ once: true, amount: 0.15 }}
           transition={{ duration: 0.42, ease: [0.22, 1, 0.36, 1] }}
           gap={10}
-          className="mx-auto w-full max-w-[1220px] px-4 will-change-transform sm:px-6 lg:px-8"
+          className="mx-auto w-full max-w-[1220px] px-4 will-change-transform sm:px-6"
         >
           {/* 3 Workspace Directory Cards */}
           <VStack gap={6} width="100%">
@@ -1310,9 +1316,12 @@ export default function HomePage() {
               </Text>
               <Heading
                 level={2}
-                className="text-3xl font-normal leading-[1.12] tracking-[-0.03em] text-[#060615] sm:text-4xl"
+                className="text-3xl font-normal leading-[1.12] tracking-[-0.03em] text-[#111113] sm:text-4xl"
               >
-                Dedicated controls for every stage
+                Dedicated controls{" "}
+                <Text as="span" type="inherit" className="text-neutral-400">
+                  for every stage
+                </Text>
               </Heading>
             </VStack>
 
@@ -1626,11 +1635,11 @@ export default function HomePage() {
             </VStack>
 
             {/* Row 2: 3 Equal Visual Cards */}
-            <VStack width="100%" className="grid grid-cols-1 gap-5 md:grid-cols-12">
-              {/* Card 3 (md:col-span-4): Execute agentic payments */}
+            <VStack width="100%" className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+              {/* Card 3 (lg:col-span-4): Execute agentic payments */}
               <Link
                 href="/sessions"
-                className="group block overflow-hidden rounded-3xl border border-indigo-100/80 bg-[#EEF0FB] p-6 transition hover:-translate-y-0.5 md:col-span-4 no-underline"
+                className="group block overflow-hidden rounded-3xl border border-indigo-100/80 bg-[#EEF0FB] p-6 transition hover:-translate-y-0.5 lg:col-span-4 no-underline"
               >
                 <VStack gap={5} justify="between" className="h-full">
                   <VStack gap={2}>
@@ -1673,10 +1682,10 @@ export default function HomePage() {
                 </VStack>
               </Link>
 
-              {/* Card 4 (md:col-span-4): Protect DeFi & savings vaults */}
+              {/* Card 4 (lg:col-span-4): Protect DeFi & savings vaults */}
               <Link
                 href="/policy"
-                className="group block overflow-hidden rounded-3xl border border-indigo-100/80 bg-[#F3F4FC] px-6 pt-6 pb-0 transition hover:-translate-y-0.5 md:col-span-4 no-underline"
+                className="group block overflow-hidden rounded-3xl border border-indigo-100/80 bg-[#F3F4FC] px-6 pt-6 pb-0 transition hover:-translate-y-0.5 lg:col-span-4 no-underline"
               >
                 <VStack gap={5} justify="between" className="h-full">
                   <VStack gap={2}>
@@ -1748,10 +1757,10 @@ export default function HomePage() {
                 </VStack>
               </Link>
 
-              {/* Card 5 (md:col-span-4): Consumer passkey wallets */}
+              {/* Card 5 (lg:col-span-4): Consumer passkey wallets */}
               <Link
                 href="/wallet"
-                className="group block overflow-hidden rounded-3xl border border-indigo-100/80 bg-[#EEF0FB] p-6 transition hover:-translate-y-0.5 md:col-span-4 no-underline"
+                className="group block overflow-hidden rounded-3xl border border-indigo-100/80 bg-[#EEF0FB] p-6 transition hover:-translate-y-0.5 lg:col-span-4 no-underline"
               >
                 <VStack gap={5} justify="between" className="h-full">
                   <VStack gap={2}>
@@ -1786,7 +1795,7 @@ export default function HomePage() {
                           <Text
                             as="span"
                             type="inherit"
-                            className="text-xs font-medium text-[#111113]"
+                            className="whitespace-nowrap text-xs font-medium text-[#111113]"
                           >
                             Biometric Passkey
                           </Text>
@@ -1846,7 +1855,7 @@ export default function HomePage() {
           viewport={{ once: true, amount: 0.15 }}
           transition={{ duration: 0.42, ease: [0.22, 1, 0.36, 1] }}
           gap={10}
-          className="mx-auto w-full max-w-[1220px] px-4 will-change-transform sm:px-6 lg:px-8"
+          className="mx-auto w-full max-w-[1220px] px-4 will-change-transform sm:px-6"
         >
           <Grid columns={{ minWidth: 200, max: 4 }} gap={4} width="100%">
             {SECURITY_METRICS.map((metric) => (

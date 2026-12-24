@@ -43,7 +43,9 @@ export default function TransfersPage() {
   const {
     smartAccountId,
     setBanner,
+    banner,
     routerBridgeAction,
+    clearFailedBridgeIntentAction,
     isOwnerConnected,
     busyAction,
     openModal,
@@ -147,8 +149,10 @@ export default function TransfersPage() {
           cctpSourceDomain: domain,
           event: {
             kind: "cctp_resumed",
-            title: `Bridge Attestation Checked (${CCTP_SOURCE_CHAINS[cctpChain].label})`,
-            detail: "Checked cross-chain attestation availability.",
+            title: json.data.status === "complete" ? "Circle Attestation Ready" : "Pending / Unresolved",
+            detail: json.data.status === "complete"
+              ? "Circle Iris V2 reports the attestation is complete and ready for destination settlement; this does not verify a Base Sepolia receipt."
+              : "Circle Iris V2 has not marked the attestation complete yet.",
             status: json.data.status === "complete" ? "success" : "info",
           },
         });
@@ -238,7 +242,10 @@ export default function TransfersPage() {
                 level={1}
                 className="text-3xl font-normal leading-[1.12] tracking-[-0.03em] text-[#111113] sm:text-4xl"
               >
-                Cross-Chain Bridge &amp; Fiat On-Ramp
+                Cross-Chain Bridge{" "}
+                <Text as="span" type="inherit" className="text-neutral-400">
+                  &amp; Fiat On-Ramp
+                </Text>
               </Heading>
               <Text size="sm" as="p" className="text-base leading-relaxed text-[#475569]">
                 Verify cross-chain USDC transfers across supported test networks or check live fiat on-ramp partners for your Passkey Wallet.
@@ -333,11 +340,13 @@ export default function TransfersPage() {
                       status={
                         cctpAttestation.status === "complete" ? "success" : "info"
                       }
-                      title={`Status: ${cctpAttestation.status.replace("_", " ").toUpperCase()}`}
+                      title={cctpAttestation.status === "complete"
+                        ? "Circle Attestation Ready"
+                        : "Pending / Unresolved"}
                       description={
                         cctpAttestation.status === "complete"
-                          ? "Attestation confirmed and ready for destination settlement."
-                          : "Waiting for source chain block finality."
+                          ? "Circle Iris V2 reports the attestation is ready. Destination settlement still requires a separately verified Base Sepolia receipt."
+                          : "Waiting for source chain finality and Circle attestation processing."
                       }
                     />
                   )}
@@ -502,6 +511,15 @@ export default function TransfersPage() {
                   variant="secondary"
                   label="Connect Passkey Wallet"
                   onClick={() => openModal("passkey")}
+                  width="100%"
+                />
+              )}
+
+              {banner?.title === "CCTP Bridge Failed" && (
+                <Button
+                  variant="secondary"
+                  label="Clear Failed Bridge Intent"
+                  onClick={clearFailedBridgeIntentAction}
                   width="100%"
                 />
               )}

@@ -121,7 +121,10 @@ export default function PolicyPage() {
                 level={1}
                 className="text-3xl font-normal leading-[1.12] tracking-[-0.03em] text-[#111113] sm:text-4xl"
               >
-                Spending Limits, Expiry &amp; Owner Controls
+                Spending Caps, Expiry{" "}
+                <Text as="span" type="inherit" className="text-neutral-400">
+                  &amp; Owner Revocation
+                </Text>
               </Heading>
               <Text size="sm" as="p" className="text-base leading-relaxed text-[#475569]">
                 Set a cumulative USDC spending limit and time window for automated deposits, or revoke access with one tap.
@@ -412,6 +415,7 @@ export default function PolicyPage() {
 
                   <button
                     type="button"
+                    suppressHydrationWarning
                     disabled={
                       !isOwnerConnected ||
                       (busyAction !== null && busyAction !== "setupDualRules")

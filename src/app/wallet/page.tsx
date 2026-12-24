@@ -102,7 +102,10 @@ export default function WalletPage() {
                 level={1}
                 className="text-3xl font-normal leading-[1.12] tracking-[-0.03em] text-[#111113] sm:text-4xl"
               >
-                Passkey Wallet &amp; Protected Vault
+                Passkey Wallet{" "}
+                <Text as="span" type="inherit" className="text-neutral-400">
+                  &amp; Protected Vault
+                </Text>
               </Heading>
               <Text size="sm" as="p" className="text-base leading-relaxed text-[#475569]">
                 Manage your biometric Passkey Wallet, check spendable vs. Protected Vault balances, and withdraw back to your wallet anytime.
@@ -335,6 +338,7 @@ export default function WalletPage() {
             >
               <button
                 type="button"
+                suppressHydrationWarning
                 aria-expanded={advancedOpen}
                 onClick={() => setAdvancedOpen((prev) => !prev)}
                 className="flex w-full items-center justify-between px-5 py-4 text-left transition hover:bg-[#F4F3F8]/70"

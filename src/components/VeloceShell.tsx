@@ -141,9 +141,11 @@ export function VeloceShell({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [mobileProductOpen, setMobileProductOpen] = useState(true);
   const [prevPathname, setPrevPathname] = useState(pathname);
+  const [navCount, setNavCount] = useState(0);
 
   if (pathname !== prevPathname) {
     setPrevPathname(pathname);
+    setNavCount((prev) => prev + 1);
     setProductMenuOpen(false);
     setMobileMenuOpen(false);
   }
@@ -221,6 +223,7 @@ export function VeloceShell({
 
               <button
                 type="button"
+                suppressHydrationWarning
                 aria-label="Toggle navigation menu"
                 aria-expanded={mobileMenuOpen}
                 onClick={() => setMobileMenuOpen((prev) => !prev)}
@@ -439,6 +442,7 @@ export function VeloceShell({
                 <VStack width="100%">
                   <button
                     type="button"
+                    suppressHydrationWarning
                     aria-expanded={mobileProductOpen}
                     onClick={() => setMobileProductOpen((prev) => !prev)}
                     className="flex w-full items-center justify-between px-5 py-4 text-left text-base font-medium text-[#111113]"
@@ -572,6 +576,7 @@ export function VeloceShell({
               <VStack className="space-y-3 px-5 pb-8 pt-6" width="100%">
                 <button
                   type="button"
+                  suppressHydrationWarning
                   disabled={
                     busyAction !== null && busyAction !== "reconnectWallet"
                   }
@@ -589,6 +594,7 @@ export function VeloceShell({
 
                 <button
                   type="button"
+                  suppressHydrationWarning
                   disabled={
                     busyAction !== null && busyAction !== "createWallet"
                   }
@@ -643,9 +649,9 @@ export function VeloceShell({
         <VStack as="main" width="100%" className="flex-1 min-w-0 bg-[#FFFFFF]">
           <MotionVStack
             key={pathname}
-            initial={{ opacity: 0, y: 10 }}
+            initial={navCount > 0 ? { opacity: 0, y: 8 } : false}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+            transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
             width="100%"
             className="flex-1 min-w-0 will-change-transform"
           >

@@ -37,6 +37,7 @@ const MotionVStack = motion.create(VStack);
 export default function SessionsPage() {
   const {
     snapshot,
+    sessionKeyMatchesPolicy,
     busyAction,
     attackResult,
     sessionDepositAction,
@@ -83,7 +84,10 @@ export default function SessionsPage() {
                 level={1}
                 className="text-3xl font-normal leading-[1.12] tracking-[-0.03em] text-[#111113] sm:text-4xl"
               >
-                Instant Deposits &amp; Security Checks
+                Instant Deposits{" "}
+                <Text as="span" type="inherit" className="text-neutral-400">
+                  &amp; Security Checks
+                </Text>
               </Heading>
               <Text size="sm" as="p" className="text-base leading-relaxed text-[#475569]">
                 Move USDC into your Protected Vault with one click under your Spending Limit, or test live security checks against unauthorized transfers.
@@ -222,7 +226,7 @@ export default function SessionsPage() {
                       </VStack>
                     </VStack>
 
-                    {!hasActivePolicy && (
+                    {!hasActivePolicy ? (
                       <HStack align="center" gap={2} wrap="wrap">
                         <Text size="sm" className="text-[#475569]">
                           No active Spending Limit found on this Passkey Wallet.
@@ -235,6 +239,27 @@ export default function SessionsPage() {
                           label="Set Spending Limit →"
                         />
                       </HStack>
+                    ) : (
+                      !sessionKeyMatchesPolicy && (
+                        <HStack
+                          align="center"
+                          justify="between"
+                          gap={2}
+                          wrap="wrap"
+                          className="rounded-xl border border-indigo-100/80 bg-[#F4F3F8] p-3"
+                        >
+                          <Text size="xsm" className="text-[#475569]">
+                            Session key changed or policy not active—click Re-Authorize Policy on /policy.
+                          </Text>
+                          <Button
+                            as={NextLink}
+                            href="/policy"
+                            variant="secondary"
+                            size="sm"
+                            label="Re-Authorize Policy →"
+                          />
+                        </HStack>
+                      )
                     )}
                   </VStack>
                 </Card>
@@ -247,6 +272,7 @@ export default function SessionsPage() {
               >
                 <button
                   type="button"
+                  suppressHydrationWarning
                   aria-expanded={sessionToolsOpen}
                   onClick={() => setSessionToolsOpen((prev) => !prev)}
                   className="flex w-full items-center justify-between px-5 py-3.5 text-left transition hover:bg-[#F4F3F8]/70"

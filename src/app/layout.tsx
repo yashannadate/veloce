@@ -23,8 +23,11 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={`scroll-smooth ${inter.variable}`}>
-      <body className="min-h-screen bg-[#FFFFFF] text-[#060615] antialiased selection:bg-[#F3F0FF] selection:text-[#060615]">
+    <html lang="en" className={inter.variable} suppressHydrationWarning>
+      <body
+        suppressHydrationWarning
+        className="min-h-screen bg-[#FFFFFF] text-[#111113] antialiased selection:bg-[#F3F0FF] selection:text-[#111113]"
+      >
         <AstryxProvider>
           <VeloceProvider>{children}</VeloceProvider>
         </AstryxProvider>

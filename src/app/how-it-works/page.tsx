@@ -208,15 +208,18 @@ export default function HowItWorksPage() {
         <VStack
           gap={6}
           align="start"
-          className="mx-auto w-full max-w-[1220px] px-4 sm:px-6 lg:px-8"
+          className="mx-auto w-full max-w-[1220px] px-4 sm:px-6"
         >
           <Badge variant="purple" label="Architecture Guide · Plain English" />
 
           <Heading
             level={1}
-            className="max-w-3xl text-[40px] font-normal leading-[1.08] tracking-[-0.03em] text-[#111113] sm:text-[52px]"
+            className="max-w-3xl text-[40px] font-normal leading-[1.12] tracking-[-0.03em] text-[#111113] sm:text-[52px]"
           >
-            How Veloce protects and automates every dollar on Stellar
+            How Veloce protects and automates{" "}
+            <Text as="span" type="inherit" className="text-neutral-400">
+              every dollar on Stellar
+            </Text>
           </Heading>
 
           <Text className="max-w-2xl text-base leading-relaxed text-[#475569] sm:text-lg">
@@ -254,7 +257,7 @@ export default function HowItWorksPage() {
       >
         <VStack
           gap={8}
-          className="mx-auto w-full max-w-[1220px] px-4 sm:px-6 lg:px-8"
+          className="mx-auto w-full max-w-[1220px] px-4 sm:px-6"
         >
           <VStack gap={2} className="max-w-2xl">
             <Text
@@ -267,7 +270,10 @@ export default function HowItWorksPage() {
               level={2}
               className="text-3xl font-normal leading-[1.12] tracking-[-0.03em] text-[#111113] sm:text-4xl"
             >
-              Four steps from passkey sign-in to automated safety
+              Four steps from passkey sign-in{" "}
+              <Text as="span" type="inherit" className="text-neutral-400">
+                to automated safety
+              </Text>
             </Heading>
           </VStack>
 
@@ -482,7 +488,7 @@ export default function HowItWorksPage() {
       <VStack as="section" width="100%" className="bg-white py-16 sm:py-20">
         <VStack
           gap={8}
-          className="mx-auto w-full max-w-[1220px] px-4 sm:px-6 lg:px-8"
+          className="mx-auto w-full max-w-[1220px] px-4 sm:px-6"
         >
           <VStack gap={2} className="max-w-2xl">
             <Text
@@ -495,7 +501,10 @@ export default function HowItWorksPage() {
               level={2}
               className="text-3xl font-normal leading-[1.12] tracking-[-0.03em] text-[#111113] sm:text-4xl"
             >
-              Try the security firewall yourself
+              Try the security firewall{" "}
+              <Text as="span" type="inherit" className="text-neutral-400">
+                yourself
+              </Text>
             </Heading>
             <Text className="text-base text-[#475569]">
               Simulate both a valid deposit and malicious requests to see why
@@ -661,7 +670,7 @@ export default function HowItWorksPage() {
       >
         <VStack
           gap={10}
-          className="mx-auto w-full max-w-[1220px] px-4 sm:px-6 lg:px-8"
+          className="mx-auto w-full max-w-[1220px] px-4 sm:px-6"
         >
           <Grid columns={{ minWidth: 260, max: 3 }} gap={6} width="100%">
             <Card padding={6} className="border-[#ECEEF2] bg-white">
