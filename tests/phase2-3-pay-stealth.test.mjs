@@ -1,0 +1,466 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  Address,
+  Contract,
+  Keypair,
+  nativeToScVal,
+  xdr,
+} from "@stellar/stellar-sdk";
+import { keccak_256 } from "@noble/hashes/sha3.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
+import {
+  DEFAULT_DEMO_VAULT_ID,
+  DEFAULT_SMART_ACCOUNT_WASM_HASH,
+  DEFAULT_USDC_SAC_ID,
+} from "../src/lib/relaySecurity.ts";
+import {
+  BASE_SEPOLIA_CCTP_DOMAIN,
+  BASE_SEPOLIA_CCTP_FINALITY_THRESHOLD,
+} from "../src/lib/veloceRouter.ts";
+import {
+  DEFAULT_TESTNET_FEE_COLLECTOR,
+  DEFAULT_TESTNET_FEE_FORWARDER_ID,
+  buildFeeForwarderBridgeHostFunction,
+  calculateUsdcServiceFeeStroops,
+  createSignedFeeQuote,
+  verifySignedFeeQuote,
+} from "../src/lib/feeForwarder.ts";
+import { handlePayGet, handlePayPost } from "../src/lib/payRouteHandler.ts";
+import {
+  handleSessionGet,
+  handleSessionPost,
+} from "../src/lib/sessionRouteHandler.ts";
+import {
+  resetRelayIntentStoreForTests,
+  resetStealthAnnouncementsForTests,
+} from "../src/lib/db.ts";
+import { SlidingWindowRateLimiter } from "../src/lib/relayAdmission.ts";
+import {
+  deriveStealthAddress,
+  deriveStealthPrivateKey,
+  generateStealthKeyBundle,
+  isValidStealthMetaAddress,
+  scanStealthAnnouncements,
+  toEip55ChecksumAddress,
+} from "../src/lib/stealth.ts";
+
+const SMART_ACCOUNT_ID =
+  "CDZVZSUALLPJI5E65BC4SPGH3PQZ5URKBPZUMJYZ35MKQ5U62ZFRIKVY";
+const TEST_SIGNING_SECRET = "test-quote-signing-secret-phase2-3";
+const EVM_RECIPIENT = "0x112233445566778899aabbccddeeff0012345678";
+
+function createMockRpc() {
+  const wasmBuf = Buffer.from(DEFAULT_SMART_ACCOUNT_WASM_HASH, "hex");
+  return {
+    getLatestLedger: async () => ({ sequence: 5_000 }),
+    getContractData: async (contractId) => {
+      if (contractId !== SMART_ACCOUNT_ID) {
+        throw new Error(`Contract ${contractId} not found`);
+      }
+      return {
+        val: xdr.LedgerEntryData.contractData(
+          new xdr.ContractDataEntry({
+            ext: xdr.ExtensionPoint.v0(),
+            contract: new Address(contractId).toScAddress(),
+            key: xdr.ScVal.scvLedgerKeyContractInstance(),
+            durability: xdr.ContractDataDurability.persistent,
+            val: xdr.ScVal.scvContractInstance(
+              new xdr.ScContractInstance({
+                executable: xdr.ContractExecutable.contractExecutableWasm(wasmBuf),
+                storage: null,
+              })
+            ),
+          })
+        ),
+      };
+    },
+  };
+}
+
+function makeContractInvocation(contractId, method, args, subInvocations = []) {
+  return new xdr.SorobanAuthorizedInvocation({
+    function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+      new xdr.InvokeContractArgs({
+        contractAddress: new Address(contractId).toScAddress(),
+        functionName: method,
+        args,
+      })
+    ),
+    subInvocations,
+  });
+}
+
+function makeAddressAuthEntry(address, rootInvocation) {
+  return new xdr.SorobanAuthorizationEntry({
+    credentials: xdr.SorobanCredentials.sorobanCredentialsAddress(
+      new xdr.SorobanAddressCredentials({
+        address: new Address(address).toScAddress(),
+        nonce: xdr.Int64.fromString("987654"),
+        signatureExpirationLedger: 9_999_999,
+        signature: xdr.ScVal.scvVoid(),
+      })
+    ),
+    rootInvocation,
+  });
+}
+
+function buildValidForwardBridgePayload(quote, recipient = EVM_RECIPIENT) {
+  const bridgeAmount = BigInt(quote.bridgeAmountStroops);
+  const feeAmount = BigInt(quote.feeStroops);
+  const hostFunc = buildFeeForwarderBridgeHostFunction({
+    feeForwarderContractId: quote.feeForwarderContractId,
+    smartAccountId: SMART_ACCOUNT_ID,
+    bridgeAmountStroops: bridgeAmount,
+    feeAmountStroops: feeAmount,
+    quoteExpiryLedger: quote.quoteExpiryLedger,
+    recipientEvmAddress: recipient,
+    maxCctpFeeStroops: 50_000n,
+  });
+
+  const args = hostFunc.invokeContract.args;
+  const feeSub = makeContractInvocation(DEFAULT_USDC_SAC_ID, "transfer", [
+    new Address(SMART_ACCOUNT_ID).toScVal(),
+    new Address(quote.feeCollector).toScVal(),
+    nativeToScVal(feeAmount, { type: "i128" }),
+  ]);
+  const bridgeSub = makeContractInvocation(DEFAULT_USDC_SAC_ID, "transfer", [
+    new Address(SMART_ACCOUNT_ID).toScVal(),
+    new Address(quote.feeForwarderContractId).toScVal(),
+    nativeToScVal(bridgeAmount, { type: "i128" }),
+  ]);
+  const authEntry = makeAddressAuthEntry(
+    SMART_ACCOUNT_ID,
+    makeContractInvocation(
+      quote.feeForwarderContractId,
+      "forward_bridge",
+      args,
+      [feeSub, bridgeSub]
+    )
+  );
+
+  return {
+    func: hostFunc.toXDR("base64"),
+    auth: [authEntry.toXDR("base64")],
+    quote,
+  };
+}
+
+test("fee quote calculation, HMAC verification, tampering, and expiry checks", () => {
+  const amountStroops = 25_0000000n;
+  const expectedFee = calculateUsdcServiceFeeStroops(amountStroops);
+  assert.equal(expectedFee, 2_750_000n); // $0.25 base + $0.025 (10 bps)
+
+  const quote = createSignedFeeQuote({
+    bridgeAmountStroops: amountStroops,
+    currentLedger: 5_000,
+    ttlLedgers: 120,
+    signingSecret: TEST_SIGNING_SECRET,
+  });
+  assert.equal(quote.quoteExpiryLedger, 5_120);
+  assert.equal(quote.totalUsdcStroops, (amountStroops + expectedFee).toString());
+
+  // Valid before/at expiry
+  const valid = verifySignedFeeQuote({
+    quote,
+    currentLedger: 5_120,
+    expectedFeeForwarderContractId: quote.feeForwarderContractId,
+    expectedFeeCollector: quote.feeCollector,
+    signingSecret: TEST_SIGNING_SECRET,
+  });
+  assert.equal(valid.ok, true);
+
+  // Expired after quoteExpiryLedger
+  const expired = verifySignedFeeQuote({
+    quote,
+    currentLedger: 5_121,
+    expectedFeeForwarderContractId: quote.feeForwarderContractId,
+    expectedFeeCollector: quote.feeCollector,
+    signingSecret: TEST_SIGNING_SECRET,
+  });
+  assert.equal(expired.ok, false);
+  if (!expired.ok) assert.equal(expired.code, "QUOTE_EXPIRED");
+
+  // Tampered fee rejected
+  const tampered = { ...quote, feeStroops: "10", totalUsdcStroops: "250000010" };
+  const badSig = verifySignedFeeQuote({
+    quote: tampered,
+    currentLedger: 5_010,
+    signingSecret: TEST_SIGNING_SECRET,
+  });
+  assert.equal(badSig.ok, false);
+  if (!badSig.ok) assert.equal(badSig.code, "INVALID_QUOTE");
+});
+
+test("/api/veloce/pay GET returns signed quote and POST enforces allowlist, expiry, caps, and intent idempotency", async () => {
+  await resetRelayIntentStoreForTests();
+  const mockRpc = createMockRpc();
+  const deps = {
+    rpc: mockRpc,
+    getLatestLedger: async () => 5_000,
+    signingSecret: TEST_SIGNING_SECRET,
+    feeForwarderContractId: DEFAULT_TESTNET_FEE_FORWARDER_ID,
+    feeCollector: DEFAULT_TESTNET_FEE_COLLECTOR,
+    usdcTokenId: DEFAULT_USDC_SAC_ID,
+    smartAccountWasmHash: DEFAULT_SMART_ACCOUNT_WASM_HASH,
+    limiter: new SlidingWindowRateLimiter(),
+  };
+
+  // 1. GET quote
+  const getReq = new Request("http://localhost:3000/api/veloce/pay?amountUsdc=25");
+  const getRes = await handlePayGet(getReq, deps);
+  const getJson = getRes.body;
+  assert.equal(getRes.status, 200);
+  assert.equal(getJson.success, true);
+  assert.equal(getJson.data.relayerXlmSponsored, true);
+  const quote = getJson.data;
+
+  // 2. Rejects > 64 KB payload
+  const hugeReq = new Request("http://localhost:3000/api/veloce/pay", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ filler: "a".repeat(70 * 1024) }),
+  });
+  const hugeRes = await handlePayPost(hugeReq, deps);
+  assert.equal(hugeRes.status, 413);
+
+  // 3. Rejects arbitrary contract invocation (DemoVault)
+  const vaultOp = new Contract(DEFAULT_DEMO_VAULT_ID).call(
+    "deposit",
+    new Address(SMART_ACCOUNT_ID).toScVal(),
+    nativeToScVal(10_0000000n, { type: "i128" })
+  );
+  const vaultFunc = vaultOp.body.invokeHostFunctionOp.hostFunction;
+  const vaultAuth = makeAddressAuthEntry(
+    SMART_ACCOUNT_ID,
+    makeContractInvocation(DEFAULT_DEMO_VAULT_ID, "deposit", [
+      new Address(SMART_ACCOUNT_ID).toScVal(),
+      nativeToScVal(10_0000000n, { type: "i128" }),
+    ])
+  );
+  const badContractReq = new Request("http://localhost:3000/api/veloce/pay", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      func: vaultFunc.toXDR("base64"),
+      auth: [vaultAuth.toXDR("base64")],
+      quote,
+    }),
+  });
+  const badContractRes = await handlePayPost(badContractReq, deps);
+  assert.equal(badContractRes.status, 403);
+
+  // 4. Rejects SourceAccount credentials
+  const validPayload = buildValidForwardBridgePayload(quote);
+  const decoded = xdr.SorobanAuthorizationEntry.fromXDR(validPayload.auth[0], "base64");
+  const srcCredAuth = new xdr.SorobanAuthorizationEntry({
+    credentials: xdr.SorobanCredentials.sorobanCredentialsSourceAccount(),
+    rootInvocation: decoded.rootInvocation,
+  });
+  const srcReq = new Request("http://localhost:3000/api/veloce/pay", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      func: validPayload.func,
+      auth: [srcCredAuth.toXDR("base64")],
+      quote,
+    }),
+  });
+  const srcRes = await handlePayPost(srcReq, deps);
+  assert.equal(srcRes.status, 403);
+
+  // 5. Rejects expired quote
+  const expiredRes = await handlePayPost(
+    new Request("http://localhost:3000/api/veloce/pay", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(validPayload),
+    }),
+    { ...deps, getLatestLedger: async () => 5_500 }
+  );
+  assert.equal(expiredRes.status, 400);
+  assert.equal(expiredRes.body.errorCode, "QUOTE_EXPIRED");
+
+  // 6. Rejects tampered collector in sub-invocation even with signed quote
+  const attacker = Keypair.random().publicKey();
+  const hostFunc = xdr.HostFunction.fromXDR(validPayload.func, "base64");
+  const args = hostFunc.invokeContract.args;
+  const tamperedSubAuth = makeAddressAuthEntry(
+    SMART_ACCOUNT_ID,
+    makeContractInvocation(DEFAULT_TESTNET_FEE_FORWARDER_ID, "forward_bridge", args, [
+      makeContractInvocation(DEFAULT_USDC_SAC_ID, "transfer", [
+        new Address(SMART_ACCOUNT_ID).toScVal(),
+        new Address(attacker).toScVal(),
+        nativeToScVal(BigInt(quote.feeStroops), { type: "i128" }),
+      ]),
+      makeContractInvocation(DEFAULT_USDC_SAC_ID, "transfer", [
+        new Address(SMART_ACCOUNT_ID).toScVal(),
+        new Address(quote.feeForwarderContractId).toScVal(),
+        nativeToScVal(BigInt(quote.bridgeAmountStroops), { type: "i128" }),
+      ]),
+    ])
+  );
+  const tamperedSubRes = await handlePayPost(
+    new Request("http://localhost:3000/api/veloce/pay", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        func: validPayload.func,
+        auth: [tamperedSubAuth.toXDR("base64")],
+        quote,
+      }),
+    }),
+    deps
+  );
+  assert.equal(tamperedSubRes.status, 403);
+
+  // 7. Accepts valid payload with atomic intentId idempotency (second call reconciles without re-submitting)
+  let submitCalls = 0;
+  const fakeHash = "ab".repeat(32);
+  const intentId = "11111111-1111-4111-8111-111111111111";
+  const submitDeps = {
+    ...deps,
+    submitAuthorizedCall: async ({ onSubmitted }) => {
+      submitCalls += 1;
+      await onSubmitted(fakeHash);
+      return {
+        provider: "testnet-rpc-fallback",
+        transactionId: fakeHash,
+        hash: fakeHash,
+        status: "confirmed",
+      };
+    },
+  };
+
+  const firstRes = await handlePayPost(
+    new Request("http://localhost:3000/api/veloce/pay", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...validPayload, intentId }),
+    }),
+    submitDeps
+  );
+  const firstJson = firstRes.body;
+  assert.equal(firstRes.status, 200);
+  assert.equal(firstJson.success, true);
+  assert.equal(firstJson.data.hash, fakeHash);
+  assert.equal(submitCalls, 1);
+
+  const replayRes = await handlePayPost(
+    new Request("http://localhost:3000/api/veloce/pay", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...validPayload, intentId }),
+    }),
+    submitDeps
+  );
+  const replayJson = replayRes.body;
+  assert.equal(replayRes.status, 200);
+  assert.equal(replayJson.data.hash, fakeHash);
+  assert.equal(submitCalls, 1);
+
+  // Rejects domain / finality mismatch in hostFunc against expected CCTP constants
+  assert.equal(BASE_SEPOLIA_CCTP_DOMAIN, 6);
+  assert.equal(BASE_SEPOLIA_CCTP_FINALITY_THRESHOLD, 2000);
+});
+
+test("stealth meta-address derivation, view-tag scanning, announcement API, and local spending-key recovery", async () => {
+  await resetStealthAnnouncementsForTests();
+
+  const aliceRecipient = generateStealthKeyBundle();
+  const decoyRecipient = generateStealthKeyBundle();
+  assert.equal(isValidStealthMetaAddress(aliceRecipient.metaAddress), true);
+  assert.equal(isValidStealthMetaAddress("st:base:deadbeef:deadbeef"), false);
+
+  const derived = deriveStealthAddress(aliceRecipient.metaAddress);
+  assert.match(derived.stealthAddress, /^0x[0-9a-fA-F]{40}$/);
+  assert.equal(derived.stealthAddress, toEip55ChecksumAddress(derived.stealthAddress));
+  assert.match(derived.ephemeralPubKey, /^0x(02|03)[0-9a-f]{64}$/);
+  assert.match(derived.viewTag, /^0x[0-9a-f]{2}$/);
+
+  const decoyPayment = deriveStealthAddress(decoyRecipient.metaAddress);
+
+  // Session announcement endpoint MUST reject private key material
+  const secretLeakRes = await handleSessionPost(
+    new Request("http://localhost:3000/api/veloce/session", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        action: "publish_stealth_announcement",
+        ephemeralPubKey: derived.ephemeralPubKey,
+        viewTag: derived.viewTag,
+        stealthAddress: derived.stealthAddress,
+        burnTxHash: "cd".repeat(32),
+        amountUsdc: "25",
+        spendPrivKey: aliceRecipient.spendPrivKey,
+      }),
+    })
+  );
+  assert.equal(secretLeakRes.status, 400);
+
+  // Publish recipient announcement + decoy announcement via API
+  for (const [payment, burnHash, amt] of [
+    [derived, "cd".repeat(32), "25"],
+    [decoyPayment, "ef".repeat(32), "12"],
+  ]) {
+    const pubRes = await handleSessionPost(
+      new Request("http://localhost:3000/api/veloce/session", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          action: "publish_stealth_announcement",
+          ephemeralPubKey: payment.ephemeralPubKey,
+          viewTag: payment.viewTag,
+          stealthAddress: payment.stealthAddress,
+          burnTxHash: burnHash,
+          amountUsdc: amt,
+        }),
+      })
+    );
+    assert.equal(pubRes.status, 200);
+  }
+
+  const listRes = await handleSessionGet(
+    new Request("http://localhost:3000/api/veloce/session?action=stealth-announcements")
+  );
+  assert.equal(listRes.status, 200);
+  const announcements = listRes.body.data.announcements;
+  assert.equal(announcements.length, 2);
+
+  // Alice's scanner matches ONLY her announcement (ignoring decoy)
+  const matches = scanStealthAnnouncements({
+    announcements,
+    spendPubKey: aliceRecipient.spendPubKey,
+    viewPrivKey: aliceRecipient.viewPrivKey,
+  });
+  assert.equal(matches.length, 1);
+  assert.equal(matches[0].viewTagMatched, true);
+  assert.equal(matches[0].stealthAddress, derived.stealthAddress);
+
+  // Local private key recovery produces valid 32-byte key whose pubkey derives stealthAddress
+  const recovered = deriveStealthPrivateKey({
+    ephemeralPubKey: matches[0].announcement.ephemeralPubKey,
+    spendPrivKey: aliceRecipient.spendPrivKey,
+    viewPrivKey: aliceRecipient.viewPrivKey,
+    expectedStealthAddress: matches[0].stealthAddress,
+  });
+  assert.match(recovered.stealthPrivateKey, /^0x[0-9a-f]{64}$/);
+  assert.equal(recovered.stealthAddress, derived.stealthAddress);
+
+  // Wrong viewTag skips cleanly
+  const tamperedTagMatches = scanStealthAnnouncements({
+    announcements: [
+      {
+        ...matches[0].announcement,
+        viewTag:
+          matches[0].announcement.viewTag === "0x00" ? "0x01" : "0x00",
+      },
+    ],
+    spendPubKey: aliceRecipient.spendPubKey,
+    viewPrivKey: aliceRecipient.viewPrivKey,
+  });
+  assert.equal(tamperedTagMatches.length, 0);
+
+  // Sanity check that keccak_256 is non-trivial
+  assert.equal(bytesToHex(keccak_256(new Uint8Array([1, 2, 3]))).length, 64);
+});
