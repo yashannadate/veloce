@@ -1,6 +1,6 @@
 # Veloce
 
-**Zero-XLM WebAuthn Passkey Smart Accounts, Policy-Bounded Session Guardrails, and Cross-Chain Stealth USDC Payments on Stellar.**
+**Zero-XLM WebAuthn Passkey Smart Accounts, Policy-Bounded Session Guardrails, Stellar-Side CCTP V2 USDC Burns, and Client-Side Base Sepolia Stealth Payments.**
 
 Built for **Stellar Hacks: Full Orbit — 2026 Year in Review Hackathon**.
 
@@ -9,7 +9,7 @@ Built for **Stellar Hacks: Full Orbit — 2026 Year in Review Hackathon**.
 ## A. Project Overview
 
 ### What Veloce Does & Target Audience
-**Veloce** (`@veloce/stellar` | `<VeloceModal />`) is a unified Stellar wallet, policy, and cross-chain USDC orchestration platform for **Stellar dApp builders and everyday Web2/Web3 users**—combining biometric WebAuthn passkey smart accounts (`C...`), zero-XLM gas sponsorship, recipient-locked session policies (`RecipientCapPolicy`), application-level USDC fee forwarding (`FeeForwarder`), and Circle CCTP V2 bridging (`VeloceRouter`) with client-side Base Sepolia one-time stealth addresses.
+**Veloce** (`@veloce/stellar` | `<VeloceModal />` — implemented locally in `src/sdk/` and not yet published as an external npm package) is a unified Stellar wallet, policy, and cross-chain USDC orchestration platform for **Stellar dApp builders and everyday Web2/Web3 users**. It combines WebAuthn P-256 passkey smart accounts (device authenticator, PIN, or biometric-capable) (`C...`), zero-XLM gas sponsorship, recipient-locked session policies (`RecipientCapPolicy`), application-level USDC fee forwarding (`FeeForwarder`), and **Stellar-side Circle CCTP V2 USDC burns (`VeloceRouter` / `FeeForwarder`)** paired with **client-side SECP256k1 stealth address and key derivation using an ERC-5564-inspired scheme with 1-byte view tags, a custom st:base: meta-address format, and off-chain /api/veloce/session announcements (does not call an on-chain ERC5564Announcer contract)** (destination Base Sepolia `receiveMessage` minting is not executed by Veloce).
 
 ### The Problem It Solves
 1. **Onboarding friction & XLM gas traps:** New stablecoin users hold USDC without native XLM and bounce at wallet setup or cross-chain fees.
@@ -52,18 +52,18 @@ flowchart LR
 ### Key Components
 - **Frontend & Multi-Page Astryx WebAuthn UI (`src/app/**`):**
   - `/` (`src/app/page.tsx`): Interactive overview, hero showcase, and architecture bento.
-  - `/wallet` (`src/app/wallet/page.tsx`): Biometric passkey custody, wallet & vault USDC balances, owner withdrawals, and storage renewal.
+  - `/wallet` (`src/app/wallet/page.tsx`): WebAuthn P-256 passkey smart accounts (device authenticator, PIN, or biometric-capable) for wallet custody, wallet & vault USDC balances, owner withdrawals, and storage renewal.
   - `/policy` (`src/app/policy/page.tsx`): `RecipientCapPolicy` cumulative USDC cap configuration, expiry countdown, and owner kill-switch.
   - `/sessions` (`src/app/sessions/page.tsx`): Instant session deposits, key rotation, and live on-chain attack simulations.
   - `/transfers` (`src/app/transfers/page.tsx`): Outbound Stellar-to-Base Sepolia CCTP bridge (Direct `0x...` or Stealth `st:base:...`), FeeForwarder USDC fee quote toggle, **Stealth Inbox & Local Key Discovery**, Circle Iris V2 attestation lookup, and Stellar Anchor `stellar.toml` discovery.
   - `/activity` (`src/app/activity/page.tsx`) & `/how-it-works` (`src/app/how-it-works/page.tsx`): Session receipts and interactive lifecycle walkthrough.
 - **Hardened Relayer & Fee Endpoints:**
-  - `src/app/api/veloce/relay/route.ts` & `src/lib/relaySecurity.ts`: Rejects empty `auth`, `SorobanCredentials::SourceAccount` in `{ func, auth }`, unsigned `{ xdr }`, `FeeBumpTransaction` envelopes, sponsor `G...`/`M...` targets (`OZ_SPONSOR_PUBLIC_KEYS` / `RELAYER_FALLBACK_SECRET`), unpinned contracts, `64 KB` oversized payloads, rate-limit bursts, and daily sponsor cap overruns, with atomic UUIDv4 `intentId` idempotency (`src/lib/db.ts`).
+  - `src/app/api/veloce/relay/route.ts` & `src/lib/relaySecurity.ts`: Rejects empty `auth`, `SorobanCredentials::SourceAccount` in `{ func, auth }`, unsigned `{ xdr }`, `FeeBumpTransaction` envelopes, sponsor `G...`/`M...` targets (`OZ_SPONSOR_PUBLIC_KEYS` / `RELAYER_FALLBACK_SECRET`), unpinned contracts, `64 KB` oversized payloads, rate-limit bursts, and daily sponsor cap overruns. `intentId` idempotency (`src/lib/db.ts` + `src/lib/relayClient.ts`) prevents duplicate submissions within the configured local store/process, while rate limits (`src/lib/relayAdmission.ts`) and daily sponsor caps (`src/lib/relaySecurity.ts` / `src/lib/db.ts`) use process-local in-memory / local temp-file counters (not distributed across multiple serverless instances), and remote OpenZeppelin Channels server rules are not independently verified.
   - `src/app/api/veloce/pay/route.ts` & `src/lib/payRouteHandler.ts`: Dedicated endpoint permitting only signed `FeeForwarder::forward_bridge` calls matching an unexpired HMAC-SHA256 fee quote and verified smart-account WASM.
 - **Smart Contracts (`contracts/`):**
   - `contracts/demo-vault` — Hardened v2 USDC vault (`CBEPEG6K...`).
   - `contracts/recipient-policy` — OpenZeppelin `Policy` v0.7.3 guardrail (`CAAXBQ4H...`).
-  - `contracts/veloce-router` — Atomic Stellar-to-Base Sepolia CCTP bridge router (`CA4ZJ5XQ...`).
+  - `contracts/veloce-router` — Atomic Stellar-side CCTP V2 burn router (executes USDC pull, same-ledger approval, and deposit_for_burn atomically on Stellar; Circle attestation retrieval and Base Sepolia receiveMessage minting are separate asynchronous steps) (`CA4ZJ5XQ...`).
   - `contracts/fee-forwarder` — Atomic USDC application-fee collector & bridge forwarder.
 
 ---
@@ -81,7 +81,7 @@ flowchart LR
 | `DemoVault` (`demo_vault.wasm`) | [`CBEPEG6KSYKJTULXDQF4DZESHLQXTEMK6B2ZJAQFJIHNX6HDN7T6Q3R4`](https://stellar.expert/explorer/testnet/contract/CBEPEG6KSYKJTULXDQF4DZESHLQXTEMK6B2ZJAQFJIHNX6HDN7T6Q3R4) | `5,488` bytes (`247d740ca75f4d9c40d73cb6aead6e43ac84bad6b673e49c26a03b6f61c1618e`) | **Live on Testnet (Frozen v2)** |
 | `RecipientCapPolicy` (`recipient_policy.wasm`) | [`CAAXBQ4HPYEM7EO75IFDHTQHPMZVP52FSYV2NGYDGJKUWGQH2HSBTBFH`](https://stellar.expert/explorer/testnet/contract/CAAXBQ4HPYEM7EO75IFDHTQHPMZVP52FSYV2NGYDGJKUWGQH2HSBTBFH) | `13,397` bytes (`6891eb4af77f4093b44f60d85b5d7e251a62cc3568d17b51a67a1f01e2f8b191`) | **Live on Testnet (Frozen v2)** |
 | `VeloceRouter` (`veloce_router.wasm`) | [`CA4ZJ5XQMK3JXCOM2UNK6HTUHADHIZBAYTYJUDN4YA24V2KYRGOH33M3`](https://stellar.expert/explorer/testnet/contract/CA4ZJ5XQMK3JXCOM2UNK6HTUHADHIZBAYTYJUDN4YA24V2KYRGOH33M3) | `6,745` bytes (`fafe84852c17d1d0d20765794f7f82fd18c120117a5334a2340a10a37f4f0902`) | **Live on Testnet (Phase 1)** |
-| `FeeForwarder` (`contracts/fee-forwarder`) | [`CC276IPXWBCKI3VNJAYYOH75BJDYD3OMZ7B3DMD32SYIBF2Y7QAL6SXS`](https://stellar.expert/explorer/testnet/contract/CC276IPXWBCKI3VNJAYYOH75BJDYD3OMZ7B3DMD32SYIBF2Y7QAL6SXS) | Verified on Stellar Testnet (`contracts/fee-forwarder`) | **Live on Testnet (Phase 2)** |
+| `FeeForwarder` (`fee_forwarder.wasm`) | [`CC276IPXWBCKI3VNJAYYOH75BJDYD3OMZ7B3DMD32SYIBF2Y7QAL6SXS`](https://stellar.expert/explorer/testnet/contract/CC276IPXWBCKI3VNJAYYOH75BJDYD3OMZ7B3DMD32SYIBF2Y7QAL6SXS) | `6,985` bytes (`67c434cce3a60d3b2c3c3d04c20d8247855cc0978de3f2b25b403a6ac09268f0`) | **Live on Testnet (Phase 2)** |
 
 ### Shared Stellar & Base Sepolia Testnet Infrastructure
 | Component | Address / Identifier |
@@ -93,12 +93,21 @@ flowchart LR
 | Verified Phase 1–2 Script Smart Account | [`CDZVZSUALLPJI5E65BC4SPGH3PQZ5URKBPZUMJYZ35MKQ5U62ZFRIKVY`](https://stellar.expert/explorer/testnet/contract/CDZVZSUALLPJI5E65BC4SPGH3PQZ5URKBPZUMJYZ35MKQ5U62ZFRIKVY) |
 | Base Sepolia CCTP Domain `6` (Chain ID `84532`) | USDC `0x036CbD53842c5426634e7929541eC2318f3dCF7e` · TokenMessengerV2 `0x8FE6B999Dc680CcFDD5Bf7EB0974218be2542DAA` |
 
-### Verified V2 Policy Lifecycle Transactions (Smart Account `CDZVZSUALL...`)
-- Deploy: [`1106ece2...`](https://stellar.expert/explorer/testnet/tx/1106ece2009b989b27677a388b053dd61ba032bd60a5508f95f728963f244122) · Rules `#1` & `#2`: [`bef2def6...`](https://stellar.expert/explorer/testnet/tx/bef2def6b048b40948cb5e39d3166221d32fd6e33cea7abaf135774c5da2165e), [`e7b23117...`](https://stellar.expert/explorer/testnet/tx/e7b231178f1e41fc407fbd0c3c6f8903c53e9ce5e81c3c3482796b6a679b9aaa) · Atomic Deposit (`2 USDC`): [`863b4909...`](https://stellar.expert/explorer/testnet/tx/863b4909bff32432f136bd95c551814a288cb67801ebb5d25f911c771bb0ff10) · Blocked Recipient & `approve()` Attacks: [`069837b5...`](https://stellar.expert/explorer/testnet/tx/069837b5cd7abb645df17a24ec16a583f1dd4a54ae2c2fab6177cdd284f19598), [`2c54aa93...`](https://stellar.expert/explorer/testnet/tx/2c54aa93712306b6f0f76ee6e2350e3baa1c04ca5cb5cd6f318457a571938326) · Owner Revocation: [`8f20808f...`](https://stellar.expert/explorer/testnet/tx/8f20808ffa2897ef1f0fa84ab0f650479442f0ba69157518b2fc5baabf16895d), [`1d1ac647...`](https://stellar.expert/explorer/testnet/tx/1d1ac6475db1875990dacfcfbf70f2dfacc98cf2943b244eb023f15b7280345e)
+### Verified V2 Policy Lifecycle Transactions (Smart Account [`CDZVZSUALLPJI5E65BC4SPGH3PQZ5URKBPZUMJYZ35MKQ5U62ZFRIKVY`](https://stellar.expert/explorer/testnet/contract/CDZVZSUALLPJI5E65BC4SPGH3PQZ5URKBPZUMJYZ35MKQ5U62ZFRIKVY))
+- **Smart Account Deploy:** [`1106ece2009b989b27677a388b053dd61ba032bd60a5508f95f728963f244122`](https://stellar.expert/explorer/testnet/tx/1106ece2009b989b27677a388b053dd61ba032bd60a5508f95f728963f244122) — Proves P-256 passkey smart-account creation with `$0.00` user XLM gas sponsorship.
+- **Attach `RecipientCapPolicy` Rule (`#1`, 100 USDC cap):** [`bef2def6b048b40948cb5e39d3166221d32fd6e33cea7abaf135774c5da2165e`](https://stellar.expert/explorer/testnet/tx/bef2def6b048b40948cb5e39d3166221d32fd6e33cea7abaf135774c5da2165e) — Proves owner passkey attachment of `CallContract(USDC_SAC)` pinned to `DemoVault`, `max_cap = 1,000,000,000` stroops, and `valid_until = 6387084`.
+- **Attach `DemoVault` Execution Rule (`#2`):** [`e7b231178f1e41fc407fbd0c3c6f8903c53e9ce5e81c3c3482796b6a679b9aaa`](https://stellar.expert/explorer/testnet/tx/e7b231178f1e41fc407fbd0c3c6f8903c53e9ce5e81c3c3482796b6a679b9aaa) — Proves paired `CallContract(DemoVault)` session rule with matching Ed25519 session signer and expiry.
+- **Authorized Session Deposit (`2.00 USDC` → `DemoVault`):** [`863b4909bff32432f136bd95c551814a288cb67801ebb5d25f911c771bb0ff10`](https://stellar.expert/explorer/testnet/tx/863b4909bff32432f136bd95c551814a288cb67801ebb5d25f911c771bb0ff10) — Proves atomic `DemoVault::deposit` → nested `USDC_SAC::transfer` signed solely by the delegated Ed25519 session key (`contextRuleIds = [2, 1]`, `spent = 20,000,000` stroops).
+- **Blocked Negative Attack — Unauthorized Recipient (`USDC::transfer`):** [`069837b5cd7abb645df17a24ec16a583f1dd4a54ae2c2fab6177cdd284f19598`](https://stellar.expert/explorer/testnet/tx/069837b5cd7abb645df17a24ec16a583f1dd4a54ae2c2fab6177cdd284f19598) — Proves on-chain `RecipientCapPolicy` rejection (`WrongRecipient`) leaving vault balance and `spent` unchanged.
+- **Blocked Negative Attack — Token `approve()` Bypass:** [`2c54aa93712306b6f0f76ee6e2350e3baa1c04ca5cb5cd6f318457a571938326`](https://stellar.expert/explorer/testnet/tx/2c54aa93712306b6f0f76ee6e2350e3baa1c04ca5cb5cd6f318457a571938326) — Proves on-chain `RecipientCapPolicy` rejection (`InvalidFunction`) on `approve()`, blocking allowance leakage.
+- **Owner Passkey Revocation — Rule `#1` (`USDC_SAC` + `RecipientCapPolicy`):** [`8f20808ffa2897ef1f0fa84ab0f650479442f0ba69157518b2fc5baabf16895d`](https://stellar.expert/explorer/testnet/tx/8f20808ffa2897ef1f0fa84ab0f650479442f0ba69157518b2fc5baabf16895d) — Proves owner passkey rule removal and policy cleanup (`get_config` returns `NotInstalled`).
+- **Owner Passkey Revocation — Rule `#2` (`DemoVault`):** [`1d1ac6475db1875990dacfcfbf70f2dfacc98cf2943b244eb023f15b7280345e`](https://stellar.expert/explorer/testnet/tx/1d1ac6475db1875990dacfcfbf70f2dfacc98cf2943b244eb023f15b7280345e) — Proves complete session access teardown on-chain.
 
-### Verified Testnet Bridge & FeeForwarder Transactions (Browser Passkey Smart Account [`CBHBXFWPGA...`](https://stellar.expert/explorer/testnet/contract/CBHBXFWPGA3V2OX63JN4DP2U5O25TCEMZJ4LOXKH24HTXCEEHR5C53BL))
+### Verified Testnet Bridge & FeeForwarder Transactions (Browser Passkey Smart Account [`CBHBXFWPGA3V2OX63JN4DP2U5O25TCEMZJ4LOXKH24HTXCEEHR5C53BL`](https://stellar.expert/explorer/testnet/contract/CBHBXFWPGA3V2OX63JN4DP2U5O25TCEMZJ4LOXKH24HTXCEEHR5C53BL))
 - **Direct `VeloceRouter::bridge_usdc`** (`1.00 USDC`, `$0.00 User XLM` sponsored gas): tx [`6eb4de14ff63ec838b96999bd2aeb07926c756e1feba2e22713aaf6bfc785a3b`](https://stellar.expert/explorer/testnet/tx/6eb4de14ff63ec838b96999bd2aeb07926c756e1feba2e22713aaf6bfc785a3b) (Ledger `6433970`)
 - **`FeeForwarder::forward_bridge`** (`1.00 USDC` bridge + `0.251 USDC` service fee, `$0.00 User XLM`): tx [`4d2d1767edf5e1cd8c8c04e9e3686739d123ab69996192200f5a326191e78dfc`](https://stellar.expert/explorer/testnet/tx/4d2d1767edf5e1cd8c8c04e9e3686739d123ab69996192200f5a326191e78dfc) (Ledger `6433999`)
+
+> **Scope clarification for both transactions above:** `6eb4de14ff63ec838b96999bd2aeb07926c756e1feba2e22713aaf6bfc785a3b` and `4d2d1767edf5e1cd8c8c04e9e3686739d123ab69996192200f5a326191e78dfc` prove **Stellar-side CCTP burns, application-level USDC service fee collection, and `$0.00` user XLM gas sponsorship**—not Base Sepolia destination minting (`receiveMessage`).
 
 ---
 
@@ -114,10 +123,22 @@ git clone https://github.com/yashannadate/veloce.git
 cd veloce
 cp .env.example .env.local
 # Set RELAYER_FALLBACK_SECRET in .env.local to any Friendbot-funded Testnet S... key
-npm install && npm run dev
+npm ci && npm run dev
 ```
-*(PowerShell: `Copy-Item .env.example .env.local`)*  
+*(Or use `npm install && npm run dev`; on PowerShell: `Copy-Item .env.example .env.local`; `npm.cmd ci`; `npm.cmd run dev`.)*
 Open `http://localhost:3000` (WebAuthn passkeys require `http://localhost` or HTTPS).
+
+> **Testnet USDC funding:** Use the [Circle Faucet](https://circle.com). If the faucet rejects a Soroban `C...` contract address, first fund a classic `G...` Testnet account via Friendbot and the Circle Faucet, then transfer Testnet USDC to your `C...` smart account.
+
+### First-Run Judge Walkthrough
+1. Start the app at `/` (`http://localhost:3000`, required for WebAuthn passkeys) and confirm `RELAYER_FALLBACK_SECRET` is funded via Friendbot.
+2. Click **Create Wallet** (or open `/wallet`) to deploy a P-256 passkey smart account (`C...`).
+3. Fund the `C...` smart account with Stellar Testnet USDC.
+4. Open `/policy` to activate a spending cap, test an instant deposit on `/sessions`, or test a zero-XLM bridge burn on `/transfers`.
+
+> **Security & Testing Note:**
+> - Keep `RELAYER_FALLBACK_SECRET`, `OZ_RELAYER_API_KEY`, and `VELOCE_QUOTE_SIGNING_SECRET` strictly **server-side** in `.env.local`—never prefix secret variables with `NEXT_PUBLIC_` or commit `.env.local` / `*.secret`.
+> - **Offline verification** (`cargo test --offline`, `node --test`, `npm run lint`, `npm run typecheck`, `npm run build`) executes locally with zero network spend, whereas **live Testnet actions** (creating smart accounts, setting/revoking rules, session deposits, and `VeloceRouter` / `FeeForwarder` burns via `/wallet`, `/policy`, `/sessions`, `/transfers`) submit transactions to Stellar Testnet and consume Testnet XLM sponsor gas and/or Testnet USDC.
 
 ### 3. Environment Variable Reference
 All network & live Testnet contract IDs are pre-populated in `.env.example`:
@@ -164,6 +185,8 @@ Note: `.env.example` already pre-populates the live Testnet `FeeForwarder` ID (`
 | ESLint & TypeScript | `npm run lint && npm run typecheck` | **Passed (exit `0`)** |
 | Next.js Production Build | `npm run build -- --webpack` | **Passed (exit `0`)** |
 
+**Verified commit:** `8b21f0a` on branch `main` — December 25, 2026.
+
 ---
 
 ## F. Honesty & Scope Disclosure
@@ -173,7 +196,7 @@ Note: `.env.example` already pre-populates the live Testnet `FeeForwarder` ID (`
 | `DemoVault` & `RecipientCapPolicy` (V2) | **Live Testnet-verified** | Audited, frozen WASMs deployed (`CBEPEG6K...`, `CAAXBQ4H...`), passkey & session rules verified on Testnet |
 | `VeloceRouter` (Phase 1) | **Live Testnet contract & burn transaction verified** | Deployed at `CA4ZJ5XQ...` with live Testnet `bridge_usdc` burn tx `6eb4de14...` (Ledger `6433970`, `$0.00 User XLM`); Base Sepolia Circle attestation lookup & destination `receiveMessage` minting remain separate cross-chain steps |
 | `FeeForwarder` & `/api/veloce/pay` (Phase 2) | **Live Testnet contract & forwarder transaction verified** | Deployed at `CC276IPX...` with live Testnet `forward_bridge` tx `4d2d1767...` (Ledger `6433999`, `$0.00 User XLM`); collects an application-level USDC service fee while the relayer sponsors native XLM gas (not Stellar protocol-native USDC gas); Base Sepolia destination attestation/minting remain separate steps, and `@veloce/stellar` is not published as an external npm package |
-| Client-Side Stealth Payments & Inbox (Phase 3) | **Implemented & offline-verified (`src/lib/stealth.ts` + `/api/veloce/session`)** | Hides recipient's main Base Sepolia address behind fresh one-time addresses; Stellar sender, amount, and timing remain public on-chain |
+| Client-Side Stealth Payments & Inbox (Phase 3) | **Integrated in UI & exercised alongside live Stellar Testnet burns** | Client-side SECP256k1 stealth address and key derivation using an ERC-5564-inspired scheme with 1-byte view tags, a custom st:base: meta-address format, and off-chain /api/veloce/session announcements (does not call an on-chain ERC5564Announcer contract) (`src/lib/stealth.ts`); local inbox scanning/key recovery are wired into `/transfers` and exercised with live Stellar burns (`6eb4de14...`, `4d2d1767...`); hides recipient's main Base Sepolia wallet while Stellar sender, amount, and timing remain public on-chain, and Base Sepolia `receiveMessage` destination minting remains unexecuted |
 | Relay & OZ Channels Security | **Local validation hardened; remote OZ server rules unverified** | `src/lib/relaySecurity.ts` blocks empty/SourceAccount/unsigned-XDR/muxed sponsor aliases; public rate limits are in-memory per instance |
 | Fiat Anchor Partners (`SEP-24` / `SEP-45`) | **Live discovery (`stellar.toml`) + sandbox preview** | Live endpoint health check verified; fiat card KYC/settlement execution remains preview-only |
 
