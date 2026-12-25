@@ -81,7 +81,7 @@ flowchart LR
 | `DemoVault` (`demo_vault.wasm`) | [`CBEPEG6KSYKJTULXDQF4DZESHLQXTEMK6B2ZJAQFJIHNX6HDN7T6Q3R4`](https://stellar.expert/explorer/testnet/contract/CBEPEG6KSYKJTULXDQF4DZESHLQXTEMK6B2ZJAQFJIHNX6HDN7T6Q3R4) | `5,488` bytes (`247d740ca75f4d9c40d73cb6aead6e43ac84bad6b673e49c26a03b6f61c1618e`) | **Live on Testnet (Frozen v2)** |
 | `RecipientCapPolicy` (`recipient_policy.wasm`) | [`CAAXBQ4HPYEM7EO75IFDHTQHPMZVP52FSYV2NGYDGJKUWGQH2HSBTBFH`](https://stellar.expert/explorer/testnet/contract/CAAXBQ4HPYEM7EO75IFDHTQHPMZVP52FSYV2NGYDGJKUWGQH2HSBTBFH) | `13,397` bytes (`6891eb4af77f4093b44f60d85b5d7e251a62cc3568d17b51a67a1f01e2f8b191`) | **Live on Testnet (Frozen v2)** |
 | `VeloceRouter` (`veloce_router.wasm`) | [`CA4ZJ5XQMK3JXCOM2UNK6HTUHADHIZBAYTYJUDN4YA24V2KYRGOH33M3`](https://stellar.expert/explorer/testnet/contract/CA4ZJ5XQMK3JXCOM2UNK6HTUHADHIZBAYTYJUDN4YA24V2KYRGOH33M3) | `6,745` bytes (`fafe84852c17d1d0d20765794f7f82fd18c120117a5334a2340a10a37f4f0902`) | **Live on Testnet (Phase 1)** |
-| `FeeForwarder` (`contracts/fee-forwarder`) | Ready via `NEXT_PUBLIC_FEE_FORWARDER_CONTRACT_ID` / `FEE_FORWARDER_CONTRACT_ID` | Verified source & `9/9` unit tests + Clippy clean | **Ready for Testnet Deploy (Phase 2)** |
+| `FeeForwarder` (`contracts/fee-forwarder`) | [`CC276IPXWBCKI3VNJAYYOH75BJDYD3OMZ7B3DMD32SYIBF2Y7QAL6SXS`](https://stellar.expert/explorer/testnet/contract/CC276IPXWBCKI3VNJAYYOH75BJDYD3OMZ7B3DMD32SYIBF2Y7QAL6SXS) | Deployed & verified on Stellar Testnet via [`https://stellar.expert`](https://stellar.expert/explorer/testnet/contract/CC276IPXWBCKI3VNJAYYOH75BJDYD3OMZ7B3DMD32SYIBF2Y7QAL6SXS) | **Live on Testnet (Phase 2)** |
 
 ### Shared Stellar & Base Sepolia Testnet Infrastructure
 | Component | Address / Identifier |
@@ -95,6 +95,10 @@ flowchart LR
 
 ### Verified V2 Policy Lifecycle Transactions (Smart Account `CDZVZSUALL...`)
 - Deploy: [`1106ece2...`](https://stellar.expert/explorer/testnet/tx/1106ece2009b989b27677a388b053dd61ba032bd60a5508f95f728963f244122) · Rules `#1` & `#2`: [`bef2def6...`](https://stellar.expert/explorer/testnet/tx/bef2def6b048b40948cb5e39d3166221d32fd6e33cea7abaf135774c5da2165e), [`e7b23117...`](https://stellar.expert/explorer/testnet/tx/e7b231178f1e41fc407fbd0c3c6f8903c53e9ce5e81c3c3482796b6a679b9aaa) · Atomic Deposit (`2 USDC`): [`863b4909...`](https://stellar.expert/explorer/testnet/tx/863b4909bff32432f136bd95c551814a288cb67801ebb5d25f911c771bb0ff10) · Blocked Recipient & `approve()` Attacks: [`069837b5...`](https://stellar.expert/explorer/testnet/tx/069837b5cd7abb645df17a24ec16a583f1dd4a54ae2c2fab6177cdd284f19598), [`2c54aa93...`](https://stellar.expert/explorer/testnet/tx/2c54aa93712306b6f0f76ee6e2350e3baa1c04ca5cb5cd6f318457a571938326) · Owner Revocation: [`8f20808f...`](https://stellar.expert/explorer/testnet/tx/8f20808ffa2897ef1f0fa84ab0f650479442f0ba69157518b2fc5baabf16895d), [`1d1ac647...`](https://stellar.expert/explorer/testnet/tx/1d1ac6475db1875990dacfcfbf70f2dfacc98cf2943b244eb023f15b7280345e)
+
+### Verified Testnet Bridge & FeeForwarder Transactions (Browser Passkey Smart Account [`CBHBXFWPGA...`](https://stellar.expert/explorer/testnet/contract/CBHBXFWPGA3V2OX63JN4DP2U5O25TCEMZJ4LOXKH24HTXCEEHR5C53BL))
+- **Direct `VeloceRouter::bridge_usdc`** (`1.00 USDC`, `$0.00 User XLM` sponsored gas): tx [`6eb4de14ff63ec838b96999bd2aeb07926c756e1feba2e22713aaf6bfc785a3b`](https://stellar.expert/explorer/testnet/tx/6eb4de14ff63ec838b96999bd2aeb07926c756e1feba2e22713aaf6bfc785a3b) (Ledger `6433970`)
+- **`FeeForwarder::forward_bridge`** (`1.00 USDC` bridge + `0.251 USDC` service fee, `$0.00 User XLM`): tx [`4d2d1767edf5e1cd8c8c04e9e3686739d123ab69996192200f5a326191e78dfc`](https://stellar.expert/explorer/testnet/tx/4d2d1767edf5e1cd8c8c04e9e3686739d123ab69996192200f5a326191e78dfc) (Ledger `6433999`)
 
 ---
 
@@ -123,7 +127,7 @@ All network & live Testnet contract IDs are pre-populated in `.env.example`:
 | `DEMO_VAULT_CONTRACT_ID` / `NEXT_PUBLIC_DEMO_VAULT_CONTRACT_ID` | Deployed `DemoVault` (`CBEPEG6K...`) |
 | `RECIPIENT_POLICY_CONTRACT_ID` / `NEXT_PUBLIC_RECIPIENT_POLICY_CONTRACT_ID` | Deployed `RecipientCapPolicy` (`CAAXBQ4H...`) |
 | `VELOCE_ROUTER_CONTRACT_ID` / `NEXT_PUBLIC_VELOCE_ROUTER_CONTRACT_ID` | Deployed `VeloceRouter` (`CA4ZJ5XQ...`) |
-| `FEE_FORWARDER_CONTRACT_ID` / `NEXT_PUBLIC_FEE_FORWARDER_CONTRACT_ID` | Deployed `FeeForwarder` ID (set after Testnet deploy for live `/api/veloce/pay` execution) |
+| `FEE_FORWARDER_CONTRACT_ID` / `NEXT_PUBLIC_FEE_FORWARDER_CONTRACT_ID` | Deployed `FeeForwarder` (`CC276IPX...`) pre-populated in `.env.example` |
 | `VELOCE_FEE_COLLECTOR` / `NEXT_PUBLIC_VELOCE_FEE_COLLECTOR` | Collector address receiving application-level USDC service fees |
 | `VELOCE_QUOTE_SIGNING_SECRET` | HMAC-SHA256 signing key for `/api/veloce/pay` fee quotes (falls back to process/relayer secret in dev) |
 | `OZ_RELAYER_API_KEY` | Primary OpenZeppelin Channels Testnet API key |
@@ -156,7 +160,7 @@ Set `NEXT_PUBLIC_FEE_FORWARDER_CONTRACT_ID` and `FEE_FORWARDER_CONTRACT_ID` in `
 | `VeloceRouter` Rust tests | `cargo test --offline --manifest-path contracts/veloce-router/Cargo.toml` | **13 passed; 0 failed** |
 | `FeeForwarder` Rust tests | `cargo test --offline --manifest-path contracts/fee-forwarder/Cargo.toml` | **9 passed; 0 failed** |
 | `FeeForwarder` Clippy | `cargo clippy --offline --manifest-path contracts/fee-forwarder/Cargo.toml --all-targets -- -D warnings` | **Passed (`0` warnings)** |
-| Node Unit & Integration Suites | `node --test tests/veloce-router.test.mjs tests/phase2-3-pay-stealth.test.mjs` | **40 passed; 0 failed** (`37` router/relay/intent/admission + `3` quote/pay/stealth tests) |
+| Node Unit & Integration Suites | `node --test tests/veloce-router.test.mjs tests/phase2-3-pay-stealth.test.mjs` | **44 passed; 0 failed** (`40` router/relay/intent/auth/admission + `4` quote/pay/stealth tests) |
 | ESLint & TypeScript | `npm run lint && npm run typecheck` | **Passed (exit `0`)** |
 | Next.js Production Build | `npm run build -- --webpack` | **Passed (exit `0`)** |
 
@@ -167,8 +171,8 @@ Set `NEXT_PUBLIC_FEE_FORWARDER_CONTRACT_ID` and `FEE_FORWARDER_CONTRACT_ID` in `
 | Area | Status | Notes |
 |---|---|---|
 | `DemoVault` & `RecipientCapPolicy` (V2) | **Live Testnet-verified** | Audited, frozen WASMs deployed (`CBEPEG6K...`, `CAAXBQ4H...`), passkey & session rules verified on Testnet |
-| `VeloceRouter` (Phase 1) | **Live Testnet contract deployed; 13/13 Rust + offline TS tests verified** | Deployed at `CA4ZJ5XQ...`; end-to-end live CCTP burn -> Base Sepolia `receiveMessage` destination settlement requires Testnet USDC bridge & attestation completion |
-| `FeeForwarder` & `/api/veloce/pay` (Phase 2) | **Implemented & offline-verified (`9/9` Rust + Node `/api/veloce/pay` tests)** | Application-level USDC service fee paid to `fee_collector` while relayer sponsors XLM gas (not native Stellar protocol USDC gas); live execution awaits `FeeForwarder` Testnet deploy |
+| `VeloceRouter` (Phase 1) | **Live Testnet contract & burn transaction verified** | Deployed at `CA4ZJ5XQ...` with live Testnet `bridge_usdc` burn tx `6eb4de14...` (Ledger `6433970`, `$0.00 User XLM`); Base Sepolia Circle attestation lookup & destination `receiveMessage` minting remain separate cross-chain steps |
+| `FeeForwarder` & `/api/veloce/pay` (Phase 2) | **Live Testnet contract & forwarder transaction verified** | Deployed at `CC276IPX...` with live Testnet `forward_bridge` tx `4d2d1767...` (Ledger `6433999`, `$0.00 User XLM`); collects an application-level USDC service fee while the relayer sponsors native XLM gas (not Stellar protocol-native USDC gas); Base Sepolia destination attestation/minting remain separate steps, and `@veloce/stellar` is not published as an external npm package |
 | Client-Side Stealth Payments & Inbox (Phase 3) | **Implemented & offline-verified (`src/lib/stealth.ts` + `/api/veloce/session`)** | Hides recipient's main Base Sepolia address behind fresh one-time addresses; Stellar sender, amount, and timing remain public on-chain |
 | Relay & OZ Channels Security | **Local validation hardened; remote OZ server rules unverified** | `src/lib/relaySecurity.ts` blocks empty/SourceAccount/unsigned-XDR/muxed sponsor aliases; public rate limits are in-memory per instance |
 | Fiat Anchor Partners (`SEP-24` / `SEP-45`) | **Live discovery (`stellar.toml`) + sandbox preview** | Live endpoint health check verified; fiat card KYC/settlement execution remains preview-only |
@@ -177,7 +181,10 @@ Set `NEXT_PUBLIC_FEE_FORWARDER_CONTRACT_ID` and `FEE_FORWARDER_CONTRACT_ID` in `
 
 ## G. Useful Links
 - **GitHub Repository:** https://github.com/yashannadate/veloce
+- **Deployed `FeeForwarder` (Stellar Expert):** https://stellar.expert/explorer/testnet/contract/CC276IPXWBCKI3VNJAYYOH75BJDYD3OMZ7B3DMD32SYIBF2Y7QAL6SXS
 - **Deployed `VeloceRouter` (Stellar Expert):** https://stellar.expert/explorer/testnet/contract/CA4ZJ5XQMK3JXCOM2UNK6HTUHADHIZBAYTYJUDN4YA24V2KYRGOH33M3
+- **Verified Direct `VeloceRouter::bridge_usdc` Burn Tx (`1.00 USDC`, Ledger `6433970`):** https://stellar.expert/explorer/testnet/tx/6eb4de14ff63ec838b96999bd2aeb07926c756e1feba2e22713aaf6bfc785a3b
+- **Verified `FeeForwarder::forward_bridge` Tx (`1.00 USDC` + `0.251 USDC` fee, Ledger `6433999`):** https://stellar.expert/explorer/testnet/tx/4d2d1767edf5e1cd8c8c04e9e3686739d123ab69996192200f5a326191e78dfc
 - **Deployed `DemoVault` (Stellar Expert):** https://stellar.expert/explorer/testnet/contract/CBEPEG6KSYKJTULXDQF4DZESHLQXTEMK6B2ZJAQFJIHNX6HDN7T6Q3R4
 - **Deployed `RecipientCapPolicy` (Stellar Expert):** https://stellar.expert/explorer/testnet/contract/CAAXBQ4HPYEM7EO75IFDHTQHPMZVP52FSYV2NGYDGJKUWGQH2HSBTBFH
 - **Testnet USDC SAC (Stellar Expert):** https://stellar.expert/explorer/testnet/contract/CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA

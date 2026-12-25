@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import Link from "next/link";
 import { motion, useScroll, useTransform } from "framer-motion";
 import {
@@ -31,7 +31,7 @@ import { Text } from "@astryxdesign/core/Text";
 import { VeloceLogo } from "@/components/VeloceLogo";
 import { VeloceShell } from "@/components/VeloceShell";
 import { useVeloce } from "@/components/VeloceProvider";
-import { formatStroopsToUsdc } from "@/lib/orchestrator";
+import { formatStroopsToUsdc, shortAddress } from "@/lib/orchestrator";
 
 const MotionVStack = motion.create(VStack);
 
@@ -58,7 +58,7 @@ const SHOWCASE_ITEMS: ShowcaseItem[] = [
     id: 1,
     title: "Cross-Chain & Fiat Ramps",
     description:
-      "Verify live Circle Iris V2 attestations across four EVM testnets and discover Stellar anchor ramps in one flow.",
+      "Move USDC from Stellar to Base Sepolia with zero XLM, pay network fees in USDC, and receive via one-time private stealth addresses.",
     route: "/transfers",
     ctaLabel: "Open Cross-Chain & Fiat",
     icon: "rails",
@@ -99,7 +99,7 @@ const APPROACH_PILLARS = [
   {
     title: "Multi-Rail Bridge & Anchor Discovery",
     description:
-      "Live Circle Iris V2 attestation verification across Base Sepolia, Arbitrum Sepolia, Ethereum Sepolia, and Polygon Amoy, plus live stellar.toml anchor discovery.",
+      "Atomic VeloceRouter and FeeForwarder USDC bridging from Stellar to Base Sepolia with one-time stealth receiving and live Stellar anchor discovery.",
     icon: Globe,
   },
 ];
@@ -241,63 +241,9 @@ function IosStatusBar() {
   );
 }
 
-function TitaniumIphoneFrame({
-  children,
-  fadeSurfaceClass = "from-white via-white/90 to-transparent",
-  maxWidthClass = "w-[356px]",
-}: {
-  children: React.ReactNode;
-  fadeSurfaceClass?: string;
-  maxWidthClass?: string;
-}) {
-  return (
-    <VStack
-      className={`relative mx-auto max-w-full ${maxWidthClass}`}
-      align="center"
-    >
-      <VStack className="relative w-full rounded-t-[54px] border border-[#2C2C30] bg-[#161618] p-[11px] pb-0 shadow-2xl">
-        {/* Left Titanium Hardware Buttons */}
-        <VStack
-          aria-hidden="true"
-          className="absolute -left-[3px] top-[92px] h-6 w-[3px] rounded-l bg-[#2E2E33]"
-        />
-        <VStack
-          aria-hidden="true"
-          className="absolute -left-[3px] top-[134px] h-11 w-[3px] rounded-l bg-[#2E2E33]"
-        />
-        <VStack
-          aria-hidden="true"
-          className="absolute -left-[3px] top-[190px] h-11 w-[3px] rounded-l bg-[#2E2E33]"
-        />
-        {/* Right Power Titanium Button */}
-        <VStack
-          aria-hidden="true"
-          className="absolute -right-[3px] top-[152px] h-16 w-[3px] rounded-r bg-[#2E2E33]"
-        />
-
-        {/* Inner iOS Screen */}
-        <VStack
-          width="100%"
-          className="overflow-hidden rounded-t-[44px] bg-white px-5 pb-20 pt-3.5"
-        >
-          <IosStatusBar />
-          {children}
-        </VStack>
-      </VStack>
-
-      {/* Bottom Fade */}
-      <VStack
-        aria-hidden="true"
-        className={`pointer-events-none absolute inset-x-0 bottom-0 h-28 bg-gradient-to-t ${fadeSurfaceClass}`}
-      />
-    </VStack>
-  );
-}
-
 export default function HomePage() {
   const { isOwnerConnected, snapshot, openModal } = useVeloce();
   const [activeScreen, setActiveScreen] = useState<number>(0);
-  const [autoAdvancePaused, setAutoAdvancePaused] = useState<boolean>(false);
   const heroStageRef = useRef<HTMLDivElement>(null);
   const { scrollYProgress } = useScroll({
     target: heroStageRef,
@@ -305,16 +251,6 @@ export default function HomePage() {
   });
   const consoleParallaxY = useTransform(scrollYProgress, [0, 1], [-12, 16]);
   const iphoneParallaxY = useTransform(scrollYProgress, [0, 1], [16, -14]);
-
-  useEffect(() => {
-    if (autoAdvancePaused) {
-      return;
-    }
-    const timer = window.setInterval(() => {
-      setActiveScreen((prev) => (prev + 1) % SHOWCASE_ITEMS.length);
-    }, 4500);
-    return () => window.clearInterval(timer);
-  }, [autoAdvancePaused]);
 
   const walletUsdc = snapshot
     ? Number(formatStroopsToUsdc(snapshot.usdcBalanceStroops))
@@ -329,6 +265,12 @@ export default function HomePage() {
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     });
+
+  const showcaseWalletUsd = snapshot ? formatUsd(walletUsdc) : "15.74";
+  const showcaseVaultUsd = snapshot ? formatUsd(vaultUsdc) : "2.00";
+  const showcaseAccountLabel = snapshot?.smartAccountId
+    ? shortAddress(snapshot.smartAccountId, 4, 4)
+    : "CBHB...53BL";
 
   const policyInstalled = snapshot?.policyConfig.installed ?? false;
   const capUsdc = policyInstalled
@@ -772,7 +714,7 @@ export default function HomePage() {
                                   Cross-Chain USDC Bridge
                                 </Text>
                                 <Text size="2xs" className="text-[#475569]">
-                                  Base, Arbitrum, Ethereum &amp; Polygon
+                                  Stellar → Base Sepolia · $0.00 User XLM
                                 </Text>
                               </VStack>
                             </HStack>
@@ -973,11 +915,7 @@ export default function HomePage() {
             </Text>
           </VStack>
 
-          <VStack
-            width="100%"
-            onMouseEnter={() => setAutoAdvancePaused(true)}
-            onMouseLeave={() => setAutoAdvancePaused(false)}
-          >
+          <VStack width="100%">
             <Grid
               columns={{ minWidth: 320, max: 2 }}
               gap={8}
@@ -992,10 +930,7 @@ export default function HomePage() {
                     <ClickableCard
                       key={item.id}
                       label={item.title}
-                      onClick={() => {
-                        setAutoAdvancePaused(true);
-                        setActiveScreen(item.id);
-                      }}
+                      onClick={() => setActiveScreen(item.id)}
                       padding={0}
                       variant="transparent"
                       width="100%"
@@ -1043,247 +978,302 @@ export default function HomePage() {
                 })}
               </VStack>
 
-              {/* Right Soft Lavender Showcase Stage */}
+              {/* Right Soft Lavender Showcase Stage — Real Veloce Web App Cards */}
               <VStack
                 width="100%"
-                className="veloce-grid-bg overflow-hidden rounded-3xl border border-[#E6E4F0] bg-[#F4F3F8] px-4 pt-10"
+                className="veloce-grid-bg overflow-hidden rounded-3xl border border-[#E6E4F0] bg-[#F4F3F8] p-5 sm:p-8"
               >
-                <TitaniumIphoneFrame
-                  maxWidthClass="w-[340px]"
-                  fadeSurfaceClass="from-[#F4F3F8] via-[#F4F3F8]/90 to-transparent"
+                <VStack
+                  width="100%"
+                  className="overflow-hidden rounded-2xl border border-[#ECEEF2] bg-white shadow-sm"
                 >
-                  {activeScreen === 0 && (
-                    <VStack gap={4} align="center" width="100%" className="py-2">
-                      <VStack
-                        align="center"
-                        justify="center"
-                        className="h-16 w-16 rounded-2xl border border-[#10B981]/30 bg-[#10B981]/10 text-[#059669]"
-                      >
-                        <ScanFace className="h-8 w-8" />
-                      </VStack>
+                  {/* Browser Card Header Bar */}
+                  <HStack
+                    align="center"
+                    justify="between"
+                    width="100%"
+                    className="border-b border-[#ECEEF2] bg-[#FAFAFC] px-4 py-3"
+                  >
+                    <HStack align="center" gap={1.5}>
+                      <VStack className="h-2.5 w-2.5 rounded-full bg-neutral-200" />
+                      <VStack className="h-2.5 w-2.5 rounded-full bg-neutral-200" />
+                      <VStack className="h-2.5 w-2.5 rounded-full bg-neutral-200" />
+                    </HStack>
 
-                      <Badge
-                        variant="success"
-                        label={isOwnerConnected ? "Passkey Active" : "Passkey Verified"}
-                      />
+                    <HStack
+                      align="center"
+                      gap={1.5}
+                      className="rounded-full border border-[#ECEEF2] bg-white px-3 py-1 text-[11px] font-medium text-[#475569]"
+                    >
+                      <Lock className="h-3 w-3 text-[#059669]" />
+                      <Text as="span" type="inherit">
+                        {`veloce.app${SHOWCASE_ITEMS[activeScreen]?.route ?? "/wallet"}`}
+                      </Text>
+                    </HStack>
 
-                      <VStack gap={0.5} align="center">
-                        <Text size="xsm" className="text-[#7C7C84]">
-                          Total Protected Liquidity
-                        </Text>
-                        <Text className="text-[32px] font-medium tracking-[-0.03em] text-[#060615] tabular-nums">
-                          ${formatUsd(combinedTotal)}
-                        </Text>
-                      </VStack>
+                    <VStack className="w-8" />
+                  </HStack>
 
-                      <Card variant="muted" className="w-full border-[#ECEEF2] bg-[#F7F6FA] p-3.5">
-                        <VStack gap={2} width="100%">
-                          <HStack align="center" justify="between" width="100%">
-                            <Text size="xsm" className="text-[#7C7C84]">
-                              Credential Curve
-                            </Text>
-                            <Text size="xsm" weight="medium" className="text-[#060615]">
-                              WebAuthn P-256
-                            </Text>
-                          </HStack>
-                          <HStack align="center" justify="between" width="100%">
-                            <Text size="xsm" className="text-[#7C7C84]">
-                              Wallet State
-                            </Text>
-                            <Text size="xsm" weight="medium" className="text-[#059669]">
-                              Create / Reconnect Ready
-                            </Text>
-                          </HStack>
-                        </VStack>
-                      </Card>
-                    </VStack>
-                  )}
-
-                  {activeScreen === 1 && (
-                    <VStack gap={3} width="100%" className="py-1">
-                      <HStack align="center" gap={2} width="100%">
-                        <VStack
+                  {/* Active Route Preview Body */}
+                  <VStack gap={4} width="100%" className="p-5 sm:p-6">
+                    {activeScreen === 0 && (
+                      <VStack gap={4} width="100%">
+                        <HStack
                           align="center"
-                          justify="center"
-                          className="h-9 w-9 rounded-xl bg-[#5E5CE6] text-white"
+                          justify="between"
+                          wrap="wrap"
+                          gap={2}
+                          width="100%"
                         >
-                          <Globe className="h-4 w-4" />
-                        </VStack>
-                        <VStack gap={0}>
-                          <Text size="sm" weight="semibold" className="text-[#060615]">
-                            USDC Settlement Rails
-                          </Text>
-                          <Text size="xsm" className="text-[#7C7C84]">
-                            Live cross-chain & anchor verification
-                          </Text>
-                        </VStack>
-                      </HStack>
-
-                      <Card variant="muted" className="border-[#ECEEF2] bg-[#F7F6FA] p-3">
-                        <HStack align="center" justify="between" width="100%">
-                          <VStack gap={0}>
-                            <Text size="xsm" weight="medium" className="text-[#060615]">
-                              Base Sepolia Bridge
-                            </Text>
-                            <Text size="xsm" className="text-[#7C7C84]">
-                              Circle Iris V2 attestation
-                            </Text>
-                          </VStack>
-                          <Badge variant="success" label="Ready" />
-                        </HStack>
-                      </Card>
-
-                      <Card variant="muted" className="border-[#ECEEF2] bg-[#F7F6FA] p-3">
-                        <HStack align="center" justify="between" width="100%">
-                          <VStack gap={0}>
-                            <Text size="xsm" weight="medium" className="text-[#060615]">
-                              Arbitrum / ETH / Polygon
-                            </Text>
-                            <Text size="xsm" className="text-[#7C7C84]">
-                              Burn-hash polling supported
-                            </Text>
-                          </VStack>
-                          <Badge variant="info" label="Live" />
-                        </HStack>
-                      </Card>
-
-                      <Card variant="muted" className="border-[#ECEEF2] bg-[#F7F6FA] p-3">
-                        <HStack align="center" justify="between" width="100%">
-                          <VStack gap={0}>
-                            <Text size="xsm" weight="medium" className="text-[#060615]">
-                              Regulated Fiat Anchors
-                            </Text>
-                            <Text size="xsm" className="text-[#7C7C84]">
-                              Live metadata discovery
-                            </Text>
-                          </VStack>
-                          <Badge variant="neutral" label="Preview" />
-                        </HStack>
-                      </Card>
-                    </VStack>
-                  )}
-
-                  {activeScreen === 2 && (
-                    <VStack gap={3} width="100%" className="py-1">
-                      <HStack align="center" justify="between" width="100%">
-                        <HStack align="center" gap={2}>
-                          <ShieldCheck className="h-5 w-5 text-[#5E5CE6]" />
-                          <Text size="sm" weight="semibold" className="text-[#060615]">
-                            Vault Policy Active
-                          </Text>
-                        </HStack>
-                        <Badge
-                          variant="info"
-                          label={`~${remainingHours}h left`}
-                        />
-                      </HStack>
-
-                      <HStack gap={1.5} className="flex-wrap">
-                        <Badge variant="success" label="Transfers Only" />
-                        <Badge variant="purple" label="Vault-Locked" />
-                        <Badge variant="error" label="Approvals Blocked" />
-                      </HStack>
-
-                      <Card variant="muted" className="border-[#ECEEF2] bg-[#F7F6FA] p-3.5">
-                        <VStack gap={2} width="100%">
-                          <HStack align="center" justify="between" width="100%">
-                            <Text size="xsm" className="text-[#7C7C84]">
-                              Cumulative Allowance
-                            </Text>
-                            <Text
-                              size="xsm"
-                              weight="semibold"
-                              className="text-[#060615] tabular-nums"
+                          <HStack align="center" gap={3}>
+                            <VStack
+                              align="center"
+                              justify="center"
+                              className="h-9 w-9 rounded-xl bg-[#F4F3F8] text-[#5E5CE6]"
                             >
-                              ${formatUsd(spentUsdc)} / ${formatUsd(capUsdc)} USDC
+                              <ScanFace className="h-4 w-4" />
+                            </VStack>
+                            <VStack gap={0}>
+                              <Text size="sm" weight="semibold" className="text-[#111113]">
+                                Passkey Smart Account
+                              </Text>
+                              <Text size="xsm" className="font-mono text-[#475569]">
+                                {showcaseAccountLabel}
+                              </Text>
+                            </VStack>
+                          </HStack>
+                          <Badge variant="success" label="$0.00 User XLM" />
+                        </HStack>
+
+                        <Grid columns={{ minWidth: 160, max: 2 }} gap={3} width="100%">
+                          <Card variant="muted" className="border-[#ECEEF2] bg-[#F7F6FA] p-4">
+                            <VStack gap={1}>
+                              <Text size="xsm" className="text-[#475569]">
+                                Spendable Wallet
+                              </Text>
+                              <Text className="text-xl font-medium tracking-[-0.02em] text-[#111113] tabular-nums">
+                                ${showcaseWalletUsd} USDC
+                              </Text>
+                            </VStack>
+                          </Card>
+                          <Card variant="muted" className="border-[#ECEEF2] bg-[#F7F6FA] p-4">
+                            <VStack gap={1}>
+                              <Text size="xsm" className="text-[#475569]">
+                                Protected Vault
+                              </Text>
+                              <Text className="text-xl font-medium tracking-[-0.02em] text-[#5E5CE6] tabular-nums">
+                                ${showcaseVaultUsd} USDC
+                              </Text>
+                            </VStack>
+                          </Card>
+                        </Grid>
+
+                        <Grid columns={{ minWidth: 150, max: 2 }} gap={3} width="100%">
+                          <Button
+                            as={Link}
+                            href="/wallet"
+                            variant="primary"
+                            size="sm"
+                            label="Withdraw from Vault"
+                            width="100%"
+                          />
+                          <Button
+                            as={Link}
+                            href="/wallet"
+                            variant="secondary"
+                            size="sm"
+                            label="Renew Storage TTL"
+                            width="100%"
+                          />
+                        </Grid>
+                      </VStack>
+                    )}
+
+                    {activeScreen === 1 && (
+                      <VStack gap={4} width="100%">
+                        <Grid
+                          columns={{ minWidth: 130, max: 2 }}
+                          gap={2}
+                          width="100%"
+                          className="rounded-xl border border-[#ECEEF2] bg-[#F7F6FA] p-1"
+                        >
+                          <VStack
+                            align="center"
+                            justify="center"
+                            className="rounded-lg bg-[#111113] px-3 py-1.5 text-white"
+                          >
+                            <Text as="span" size="xsm" weight="medium">
+                              Send Money
+                            </Text>
+                          </VStack>
+                          <VStack
+                            align="center"
+                            justify="center"
+                            className="rounded-lg px-3 py-1.5 text-[#475569]"
+                          >
+                            <Text as="span" size="xsm" weight="medium">
+                              Private Inbox
+                            </Text>
+                          </VStack>
+                        </Grid>
+
+                        <HStack
+                          align="center"
+                          justify="between"
+                          wrap="wrap"
+                          gap={2}
+                          width="100%"
+                          className="rounded-xl border border-[#ECEEF2] bg-[#F7F6FA] px-3.5 py-2.5"
+                        >
+                          <Text size="xsm" weight="medium" className="text-[#111113]">
+                            From: Stellar → To: Base Sepolia
+                          </Text>
+                          <Badge variant="green" label="No XLM Needed ($0.00 Gas)" />
+                        </HStack>
+
+                        <Card variant="muted" className="border-[#ECEEF2] bg-[#F7F6FA] p-3.5">
+                          <HStack align="center" justify="between" wrap="wrap" gap={2} width="100%">
+                            <VStack gap={0.5}>
+                              <Text size="xsm" weight="semibold" className="text-[#111113]">
+                                Pay network fee in USDC ($0.25)
+                              </Text>
+                              <Text size="2xs" className="text-[#475569]">
+                                Deducted automatically from USDC balance
+                              </Text>
+                            </VStack>
+                            <Badge variant="purple" label="USDC Fee On" />
+                          </HStack>
+                        </Card>
+
+                        <HStack
+                          align="center"
+                          justify="between"
+                          wrap="wrap"
+                          gap={2}
+                          width="100%"
+                          className="rounded-xl border border-indigo-100 bg-[#F4F3F8] px-3.5 py-2.5"
+                        >
+                          <Badge
+                            variant="green"
+                            label="One-time private destination ready"
+                            icon={<CheckCircle2 className="h-3 w-3" />}
+                          />
+                          <Link
+                            href="/transfers"
+                            className="text-xs font-medium text-[#5E5CE6] hover:underline"
+                          >
+                            Open Transfers →
+                          </Link>
+                        </HStack>
+                      </VStack>
+                    )}
+
+                    {activeScreen === 2 && (
+                      <VStack gap={4} width="100%">
+                        <HStack
+                          align="center"
+                          justify="between"
+                          wrap="wrap"
+                          gap={2}
+                          width="100%"
+                        >
+                          <HStack align="center" gap={2}>
+                            <ShieldCheck className="h-5 w-5 text-[#5E5CE6]" />
+                            <Text size="sm" weight="semibold" className="text-[#111113]">
+                              RecipientCapPolicy Active
                             </Text>
                           </HStack>
-                          <ProgressBar
-                            label="Spending cap allowance"
-                            isLabelHidden
-                            value={capPercent}
-                            max={100}
-                          />
-                        </VStack>
-                      </Card>
+                          <Badge variant="info" label={`~${remainingHours}h Remaining`} />
+                        </HStack>
 
-                      <Card variant="muted" className="border-[#ECEEF2] bg-[#F7F6FA] p-3">
+                        <HStack gap={2} wrap="wrap">
+                          <Badge variant="purple" label="Vault-Locked • Transfers Only" />
+                          <Badge variant="error" label="Approvals Blocked" />
+                        </HStack>
+
+                        <Card variant="muted" className="border-[#ECEEF2] bg-[#F7F6FA] p-4">
+                          <VStack gap={2} width="100%">
+                            <HStack align="center" justify="between" width="100%">
+                              <Text size="xsm" className="text-[#475569]">
+                                Cumulative Spend
+                              </Text>
+                              <Text
+                                size="xsm"
+                                weight="semibold"
+                                className="text-[#111113] tabular-nums"
+                              >
+                                ${formatUsd(spentUsdc)} / ${formatUsd(capUsdc)} USDC
+                              </Text>
+                            </HStack>
+                            <ProgressBar
+                              label="Cumulative spend progress"
+                              isLabelHidden
+                              value={capPercent}
+                              max={100}
+                            />
+                          </VStack>
+                        </Card>
+
+                        <Button
+                          as={Link}
+                          href="/policy"
+                          variant="destructive"
+                          size="sm"
+                          label="Revoke All Session Access"
+                          icon={<ShieldAlert className="h-3.5 w-3.5" />}
+                          width="100%"
+                        />
+                      </VStack>
+                    )}
+
+                    {activeScreen === 3 && (
+                      <VStack gap={3} width="100%">
                         <HStack align="center" justify="between" width="100%">
-                          <Text size="xsm" className="text-[#7C7C84]">
-                            Owner Revocation
+                          <Text size="sm" weight="semibold" className="text-[#111113]">
+                            Session &amp; Guardrail Lab
                           </Text>
-                          <Text size="xsm" weight="medium" className="text-[#060615]">
-                            Instant Kill-Switch
-                          </Text>
+                          <Badge variant="success" label="Zero Prompts" />
                         </HStack>
-                      </Card>
-                    </VStack>
-                  )}
 
-                  {activeScreen === 3 && (
-                    <VStack gap={3} width="100%" className="py-1">
-                      <HStack align="center" justify="between" width="100%">
-                        <Text size="sm" weight="semibold" className="text-[#060615]">
-                          Automated Session Ready
-                        </Text>
-                        <Badge variant="success" label="No Prompts" />
-                      </HStack>
-
-                      <Card variant="muted" className="border-[#ECEEF2] bg-[#F7F6FA] p-3">
-                        <HStack align="center" justify="between" width="100%">
-                          <HStack align="center" gap={2}>
-                            <CheckCircle2 className="h-4 w-4 text-[#059669]" />
-                            <VStack gap={0}>
-                              <Text size="xsm" weight="medium" className="text-[#060615]">
-                                Authorized Vault Deposit
+                        <Card variant="muted" className="border-[#ECEEF2] bg-[#F7F6FA] p-3.5">
+                          <HStack align="center" justify="between" wrap="wrap" gap={2} width="100%">
+                            <HStack align="center" gap={2}>
+                              <CheckCircle2 className="h-4 w-4 text-[#059669]" />
+                              <Text size="xsm" weight="medium" className="text-[#111113]">
+                                Instant Session Deposit (2.00 USDC → DemoVault)
                               </Text>
-                              <Text size="xsm" className="text-[#7C7C84]">
-                                Executes via session signer
-                              </Text>
-                            </VStack>
+                            </HStack>
+                            <Badge variant="success" label="Verified" />
                           </HStack>
-                          <Text size="xsm" weight="semibold" className="text-[#059669]">
-                            Verified
-                          </Text>
-                        </HStack>
-                      </Card>
+                        </Card>
 
-                      <Card variant="muted" className="border-[#ECEEF2] bg-[#FEF3F2] p-3">
-                        <HStack align="center" justify="between" width="100%">
-                          <HStack align="center" gap={2}>
-                            <ShieldAlert className="h-4 w-4 text-[#D92D20]" />
-                            <VStack gap={0}>
-                              <Text size="xsm" weight="medium" className="text-[#060615]">
-                                Wrong Recipient Transfer
+                        <Card variant="muted" className="border-[#ECEEF2] bg-[#FEF3F2] p-3.5">
+                          <HStack align="center" justify="between" wrap="wrap" gap={2} width="100%">
+                            <HStack align="center" gap={2}>
+                              <ShieldAlert className="h-4 w-4 text-[#D92D20]" />
+                              <Text size="xsm" weight="medium" className="text-[#111113]">
+                                Unauthorized Recipient Transfer
                               </Text>
-                              <Text size="xsm" className="text-[#7C7C84]">
-                                Non-vault destination
-                              </Text>
-                            </VStack>
+                            </HStack>
+                            <Badge variant="error" label="Blocked On-Chain" />
                           </HStack>
-                          <Badge variant="error" label="Blocked" />
-                        </HStack>
-                      </Card>
+                        </Card>
 
-                      <Card variant="muted" className="border-[#ECEEF2] bg-[#FEF3F2] p-3">
-                        <HStack align="center" justify="between" width="100%">
-                          <HStack align="center" gap={2}>
-                            <ShieldAlert className="h-4 w-4 text-[#D92D20]" />
-                            <VStack gap={0}>
-                              <Text size="xsm" weight="medium" className="text-[#060615]">
-                                Token Approval Bypass
+                        <Card variant="muted" className="border-[#ECEEF2] bg-[#FEF3F2] p-3.5">
+                          <HStack align="center" justify="between" wrap="wrap" gap={2} width="100%">
+                            <HStack align="center" gap={2}>
+                              <ShieldAlert className="h-4 w-4 text-[#D92D20]" />
+                              <Text size="xsm" weight="medium" className="text-[#111113]">
+                                Token approve() Bypass
                               </Text>
-                              <Text size="xsm" className="text-[#7C7C84]">
-                                Unlimited allowance attempt
-                              </Text>
-                            </VStack>
+                            </HStack>
+                            <Badge variant="error" label="Blocked On-Chain" />
                           </HStack>
-                          <Badge variant="error" label="Blocked" />
-                        </HStack>
-                      </Card>
-                    </VStack>
-                  )}
-                </TitaniumIphoneFrame>
+                        </Card>
+                      </VStack>
+                    )}
+                  </VStack>
+                </VStack>
               </VStack>
             </Grid>
           </VStack>
