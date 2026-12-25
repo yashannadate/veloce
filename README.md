@@ -1,6 +1,6 @@
 # Veloce
 
-**Zero-XLM WebAuthn Passkey Smart Accounts, Policy-Bounded Session Guardrails, Stellar-Side CCTP V2 USDC Burns, and Client-Side Base Sepolia Stealth Payments.**
+**Relayer-Sponsored, User-Zero-XLM WebAuthn Passkey Smart Accounts, Policy-Bounded Session Guardrails, Stellar-Side CCTP V2 USDC Burns, and Client-Side Base Sepolia Stealth Address Derivation.**
 
 Built for **Stellar Hacks: Full Orbit — 2026 Year in Review Hackathon**.
 
@@ -9,7 +9,7 @@ Built for **Stellar Hacks: Full Orbit — 2026 Year in Review Hackathon**.
 ## A. Project Overview
 
 ### What Veloce Does & Target Audience
-**Veloce** (`@veloce/stellar` | `<VeloceModal />` — implemented locally in `src/sdk/` and not yet published as an external npm package) is a unified Stellar wallet, policy, and cross-chain USDC orchestration platform for **Stellar dApp builders and everyday Web2/Web3 users**. It combines WebAuthn P-256 passkey smart accounts (device authenticator, PIN, or biometric-capable) (`C...`), zero-XLM gas sponsorship, recipient-locked session policies (`RecipientCapPolicy`), application-level USDC fee forwarding (`FeeForwarder`), and **Stellar-side Circle CCTP V2 USDC burns (`VeloceRouter` / `FeeForwarder`)** paired with **client-side SECP256k1 stealth address and key derivation using an ERC-5564-inspired scheme with 1-byte view tags, a custom st:base: meta-address format, and off-chain /api/veloce/session announcements (does not call an on-chain ERC5564Announcer contract)** (destination Base Sepolia `receiveMessage` minting is not executed by Veloce).
+**Veloce** (`@veloce/stellar` | `<VeloceModal />` — implemented locally in `src/sdk/` and not yet published as an external npm package) is a unified Stellar wallet, policy, and cross-chain USDC orchestration platform for **Stellar dApp builders and everyday Web2/Web3 users**. It combines WebAuthn P-256 passkey smart accounts (device authenticator, PIN, or biometric-capable) (`C...`), relayer-sponsored Stellar XLM network fees for verified user-zero-XLM flows, recipient-locked session policies (`RecipientCapPolicy`), application-level USDC fee forwarding (`FeeForwarder`), and **Stellar-side Circle CCTP V2 USDC burns (`VeloceRouter` / `FeeForwarder`)** paired with **client-side SECP256k1 stealth address and key derivation using an ERC-5564-inspired scheme with 1-byte view tags, a custom st:base: meta-address format, and off-chain /api/veloce/session announcements (does not call an on-chain ERC5564Announcer contract)** (destination Base Sepolia `receiveMessage` minting is not executed by Veloce).
 
 ### The Problem It Solves
 1. **Onboarding friction & XLM gas traps:** New stablecoin users hold USDC without native XLM and bounce at wallet setup or cross-chain fees.
@@ -20,15 +20,15 @@ Built for **Stellar Hacks: Full Orbit — 2026 Year in Review Hackathon**.
 1. **Passkey Smart Account (`C...`) & Policy Vault:**
    - Users create or reconnect a non-custodial Soroban smart account built on OpenZeppelin `stellar-accounts` v0.7.3 (`smart-account-kit@0.11.1`) using browser WebAuthn `secp256r1` passkeys.
    - Owner passkeys can attach a dual-rule policy to a delegated Ed25519 session signer: `RecipientCapPolicy` on `CallContract(USDC_SAC)` (`transfer(smart_account, demo_vault, amount > 0)` within cumulative `max_cap` and `expiry_ledger`) plus paired `CallContract(DemoVault)` execution, or revoke both rules on-chain anytime.
-2. **Zero-XLM Cross-Chain USDC Bridge (`VeloceRouter`):**
-   - Passkey owners authorize `VeloceRouter::bridge_usdc` + nested `USDC_SAC::transfer(smart_account, router, amount)`, converting 7-decimal Stellar USDC to 6-decimal Base Sepolia USDC (`amount % 10 == 0`), approving Circle `TokenMessengerMinter` for the exact current ledger, calling `deposit_for_burn` (domain `6`, finality `2000`), and asserting exact balance conservation and zero residual allowance.
+2. **Relayer-Sponsored, User-Zero-XLM Stellar-Side CCTP V2 Burn Initiation (`VeloceRouter`):**
+   - Passkey owners authorize `VeloceRouter::bridge_usdc` + nested `USDC_SAC::transfer(smart_account, router, amount)`, converting 7-decimal Stellar USDC to 6-decimal Base Sepolia USDC (`amount % 10 == 0`), approving Circle `TokenMessengerMinter` for the exact current ledger, calling `deposit_for_burn` (domain `6`, finality `2000`), and asserting exact balance conservation and zero residual allowance. The relayer pays the Stellar XLM network fee; this does not make the cross-chain settlement synchronous or the transaction fee-free.
 3. **Application-Level USDC Fee Abstraction (`FeeForwarder` + `/api/veloce/pay`):**
-   - `GET /api/veloce/pay` returns an HMAC-SHA256 signed fee quote (`bridgeAmountStroops`, `feeStroops`, `totalUsdcStroops`, `quoteExpiryLedger`, `$0.00 User XLM` sponsored gas).
-   - `FeeForwarder::forward_bridge` atomically verifies quote expiry, transfers the application-level USDC service fee to `fee_collector`, pulls `bridge_amount`, grants same-ledger authorization to `VeloceRouter::bridge_usdc`, and enforces zero residual balance/allowance—while the relayer sponsors native Stellar XLM network fees.
-4. **Client-Side Base Sepolia Stealth Payments (`src/lib/stealth.ts`):**
+   - `GET /api/veloce/pay` returns an HMAC-SHA256-signed fee quote (`bridgeAmountStroops`, `feeStroops`, `totalUsdcStroops`, `quoteExpiryLedger`; default TTL: 120 ledgers); the API verifies the signature and expiry, not the on-chain contracts.
+   - `FeeForwarder::forward_bridge` atomically transfers the application-level USDC service fee to `fee_collector`, pulls `bridge_amount`, grants same-ledger authorization to `VeloceRouter::bridge_usdc`, and enforces zero residual balance/allowance on Stellar. Circle attestation retrieval and Base Sepolia `receiveMessage` minting are separate asynchronous cross-chain steps; the relayer, not the user, pays the Stellar XLM network fee.
+4. **Client-Side Base Sepolia Stealth Address Derivation (`src/lib/stealth.ts`):**
    - Recipients generate local `secp256k1` spend/view keys and share a `st:base:<spendPubHex>:<viewPubHex>` meta-address.
-   - Senders derive a fresh one-time Base Sepolia EIP-55 `0x...` address, ephemeral compressed pubkey, and 1-byte `viewTag`, then publish only public announcement metadata (`ephemeralPubKey`, `viewTag`, `stealthAddress`, `burnTxHash`, `amountUsdc`) to `/api/veloce/session`.
-   - Recipients scan announcements client-side and derive the one-time EVM spending key strictly on-device (`0x...`), hiding the recipient's main Base Sepolia wallet while keeping Stellar sender, amount, and timing transparently disclosed as public on-chain data.
+   - Senders derive a fresh one-time Base Sepolia EIP-55 `0x...` address and publish public announcement metadata (`ephemeralPubKey`, `viewTag`, `stealthAddress`, `burnTxHash`, `amountUsdc`) to the off-chain `/api/veloce/session` endpoint.
+   - Recipients scan announcements client-side and derive the one-time EVM spending key strictly on-device (`0x...`). Fresh addresses reduce direct address linkability, but do not guarantee anonymity; Stellar sender, amount, and timing remain public on-chain, and announcement metadata is publicly retrievable off-chain.
 
 ---
 
@@ -42,7 +42,7 @@ flowchart LR
     App -->|"{ func, auth, quote, intentId } (USDC Service Fee)"| Pay["Hardened Pay Endpoint (/api/veloce/pay)"]
     App <-->|"Attestation, Anchor TOML & Public Stealth Announcements"| SessAPI["Session & Discovery API (/api/veloce/session)"]
     Relay -->|"OZ_RELAYER_API_KEY / RELAYER_FALLBACK_SECRET"| Account["Smart Account (C..., stellar-accounts v0.7.3)"]
-    Pay -->|"XLM Gas Sponsored"| Forwarder["FeeForwarder (contracts/fee-forwarder)"]
+    Pay -->|"Relayer pays Stellar XLM network fee"| Forwarder["FeeForwarder (contracts/fee-forwarder)"]
     Forwarder -->|"USDC Fee -> fee_collector + bridge_amount"| Router["VeloceRouter (contracts/veloce-router)"]
     Router -->|"Same-ledger approve + deposit_for_burn (Domain 6)"| CCTP["Circle TokenMessengerMinter (Stellar Domain 27)"]
     Account -->|"__check_auth -> PolicyClient::enforce"| Policy["RecipientCapPolicy (contracts/recipient-policy)"]
@@ -55,16 +55,16 @@ flowchart LR
   - `/wallet` (`src/app/wallet/page.tsx`): WebAuthn P-256 passkey smart accounts (device authenticator, PIN, or biometric-capable) for wallet custody, wallet & vault USDC balances, owner withdrawals, and storage renewal.
   - `/policy` (`src/app/policy/page.tsx`): `RecipientCapPolicy` cumulative USDC cap configuration, expiry countdown, and owner kill-switch.
   - `/sessions` (`src/app/sessions/page.tsx`): Instant session deposits, key rotation, and live on-chain attack simulations.
-  - `/transfers` (`src/app/transfers/page.tsx`): Outbound Stellar-to-Base Sepolia CCTP bridge (Direct `0x...` or Stealth `st:base:...`), FeeForwarder USDC fee quote toggle, **Stealth Inbox & Local Key Discovery**, Circle Iris V2 attestation lookup, and Stellar Anchor `stellar.toml` discovery.
+  - `/transfers` (`src/app/transfers/page.tsx`): Stellar-side CCTP V2 burn initiation toward Base Sepolia (Direct `0x...` or Stealth `st:base:...`; destination `receiveMessage` minting is not executed by Veloce), FeeForwarder USDC fee quote toggle, **Stealth Inbox & Local Key Discovery**, Circle Iris V2 attestation lookup, and Stellar Anchor `stellar.toml` discovery.
   - `/activity` (`src/app/activity/page.tsx`) & `/how-it-works` (`src/app/how-it-works/page.tsx`): Session receipts and interactive lifecycle walkthrough.
 - **Hardened Relayer & Fee Endpoints:**
-  - `src/app/api/veloce/relay/route.ts` & `src/lib/relaySecurity.ts`: Rejects empty `auth`, `SorobanCredentials::SourceAccount` in `{ func, auth }`, unsigned `{ xdr }`, `FeeBumpTransaction` envelopes, sponsor `G...`/`M...` targets (`OZ_SPONSOR_PUBLIC_KEYS` / `RELAYER_FALLBACK_SECRET`), unpinned contracts, `64 KB` oversized payloads, rate-limit bursts, and daily sponsor cap overruns. `intentId` idempotency (`src/lib/db.ts` + `src/lib/relayClient.ts`) prevents duplicate submissions within the configured local store/process, while rate limits (`src/lib/relayAdmission.ts`) and daily sponsor caps (`src/lib/relaySecurity.ts` / `src/lib/db.ts`) use process-local in-memory / local temp-file counters (not distributed across multiple serverless instances), and remote OpenZeppelin Channels server rules are not independently verified.
-  - `src/app/api/veloce/pay/route.ts` & `src/lib/payRouteHandler.ts`: Dedicated endpoint permitting only signed `FeeForwarder::forward_bridge` calls matching an unexpired HMAC-SHA256 fee quote and verified smart-account WASM.
+  - `src/app/api/veloce/relay/route.ts` & `src/lib/relaySecurity.ts`: Rejects empty `auth`, `SorobanCredentials::SourceAccount` in `{ func, auth }`, unsigned `{ xdr }`, `FeeBumpTransaction` envelopes, sponsor `G...`/`M...` targets (`OZ_SPONSOR_PUBLIC_KEYS` / `RELAYER_FALLBACK_SECRET`), unpinned contracts, `64 KB` oversized payloads, rate-limit bursts, and daily sponsor cap overruns. Optional `intentId` deduplication (`src/lib/db.ts` + `src/lib/relayClient.ts`) uses a temp-file-backed local store serialized within one process; it is not distributed replay protection. Rate limits (`src/lib/relayAdmission.ts`) and daily sponsor caps (`src/lib/relaySecurity.ts` / `src/lib/db.ts`) are not coordinated across multiple serverless instances, and remote OpenZeppelin Channels server rules are not independently verified.
+  - `src/app/api/veloce/pay/route.ts` & `src/lib/payRouteHandler.ts`: Dedicated endpoint that validates the HMAC-SHA256 quote, expiry, configured addresses, signed-call structure, and pinned smart-account WASM before submitting `FeeForwarder::forward_bridge`; HMAC verification is API-side, not on-chain.
 - **Smart Contracts (`contracts/`):**
   - `contracts/demo-vault` — Hardened v2 USDC vault (`CBEPEG6K...`).
   - `contracts/recipient-policy` — OpenZeppelin `Policy` v0.7.3 guardrail (`CAAXBQ4H...`).
   - `contracts/veloce-router` — Atomic Stellar-side CCTP V2 burn router (executes USDC pull, same-ledger approval, and deposit_for_burn atomically on Stellar; Circle attestation retrieval and Base Sepolia receiveMessage minting are separate asynchronous steps) (`CA4ZJ5XQ...`).
-  - `contracts/fee-forwarder` — Atomic USDC application-fee collector & bridge forwarder.
+  - `contracts/fee-forwarder` — Stellar-side atomic USDC application-fee collector and CCTP bridge forwarder. Fee collection and the burn are atomic on Stellar; Circle attestation retrieval and Base Sepolia `receiveMessage` minting are separate asynchronous cross-chain steps.
 
 ---
 
@@ -107,14 +107,14 @@ flowchart LR
 - **Direct `VeloceRouter::bridge_usdc`** (`1.00 USDC`, `$0.00 User XLM` sponsored gas): tx [`6eb4de14ff63ec838b96999bd2aeb07926c756e1feba2e22713aaf6bfc785a3b`](https://stellar.expert/explorer/testnet/tx/6eb4de14ff63ec838b96999bd2aeb07926c756e1feba2e22713aaf6bfc785a3b) (Ledger `6433970`)
 - **`FeeForwarder::forward_bridge`** (`1.00 USDC` bridge + `0.251 USDC` service fee, `$0.00 User XLM`): tx [`4d2d1767edf5e1cd8c8c04e9e3686739d123ab69996192200f5a326191e78dfc`](https://stellar.expert/explorer/testnet/tx/4d2d1767edf5e1cd8c8c04e9e3686739d123ab69996192200f5a326191e78dfc) (Ledger `6433999`)
 
-> **Scope clarification for both transactions above:** `6eb4de14ff63ec838b96999bd2aeb07926c756e1feba2e22713aaf6bfc785a3b` and `4d2d1767edf5e1cd8c8c04e9e3686739d123ab69996192200f5a326191e78dfc` prove **Stellar-side CCTP burns, application-level USDC service fee collection, and `$0.00` user XLM gas sponsorship**—not Base Sepolia destination minting (`receiveMessage`).
+> **Scope clarification for both transactions above:** `6eb4de14ff63ec838b96999bd2aeb07926c756e1feba2e22713aaf6bfc785a3b` and `4d2d1767edf5e1cd8c8c04e9e3686739d123ab69996192200f5a326191e78dfc` prove **Stellar-side CCTP burns, application-level USDC service fee collection, and relayer-sponsored Stellar XLM network fees (no XLM charged to the user)**—not Base Sepolia destination minting (`receiveMessage`).
 
 ---
 
 ## D. How to Run
 
 ### 1. Prerequisites
-- **Node.js** `18+` (verified on `v24.12.0`)
+- **Node.js** `22.18.0+` (`@openzeppelin/relayer-plugin-channels@0.21.1` requires `>=22.18.0`; Next.js `16.5.3` requires `>=20.9.0`; verified on `v24.12.0`)
 - **Optional (Soroban contract builds/deploys):** Rust toolchain with `wasm32v1-none` and `stellar-cli >=25.2.0` (`stellar 30.1.0` verified)
 
 ### 2. Local Quickstart
@@ -128,17 +128,17 @@ npm ci && npm run dev
 *(Or use `npm install && npm run dev`; on PowerShell: `Copy-Item .env.example .env.local`; `npm.cmd ci`; `npm.cmd run dev`.)*
 Open `http://localhost:3000` (WebAuthn passkeys require `http://localhost` or HTTPS).
 
-> **Testnet USDC funding:** Use the [Circle Faucet](https://circle.com). If the faucet rejects a Soroban `C...` contract address, first fund a classic `G...` Testnet account via Friendbot and the Circle Faucet, then transfer Testnet USDC to your `C...` smart account.
+> **Testnet USDC funding:** Use the [Circle Faucet](https://faucet.circle.com/). If the faucet rejects a Soroban `C...` contract address, first fund a classic `G...` Testnet account via Friendbot and the Circle Faucet, then transfer Testnet USDC to your `C...` smart account.
 
 ### First-Run Judge Walkthrough
 1. Start the app at `/` (`http://localhost:3000`, required for WebAuthn passkeys) and confirm `RELAYER_FALLBACK_SECRET` is funded via Friendbot.
 2. Click **Create Wallet** (or open `/wallet`) to deploy a P-256 passkey smart account (`C...`).
 3. Fund the `C...` smart account with Stellar Testnet USDC.
-4. Open `/policy` to activate a spending cap, test an instant deposit on `/sessions`, or test a zero-XLM bridge burn on `/transfers`.
+4. Open `/policy` to activate a spending cap, test an instant deposit on `/sessions`, or test a relayer-sponsored, user-zero-XLM bridge burn on `/transfers`.
 
 > **Security & Testing Note:**
 > - Keep `RELAYER_FALLBACK_SECRET`, `OZ_RELAYER_API_KEY`, and `VELOCE_QUOTE_SIGNING_SECRET` strictly **server-side** in `.env.local`—never prefix secret variables with `NEXT_PUBLIC_` or commit `.env.local` / `*.secret`.
-> - **Offline verification** (`cargo test --offline`, `node --test`, `npm run lint`, `npm run typecheck`, `npm run build`) executes locally with zero network spend, whereas **live Testnet actions** (creating smart accounts, setting/revoking rules, session deposits, and `VeloceRouter` / `FeeForwarder` burns via `/wallet`, `/policy`, `/sessions`, `/transfers`) submit transactions to Stellar Testnet and consume Testnet XLM sponsor gas and/or Testnet USDC.
+> - **Offline verification** (`cargo test --offline`, `node --test`, `npm run lint`, `npm run typecheck`, `npm run build`) executes locally with zero network spend, whereas **live Testnet actions** (creating smart accounts, setting/revoking rules, session deposits, and `VeloceRouter` / `FeeForwarder` burns via `/wallet`, `/policy`, `/sessions`, `/transfers`) submit transactions to Stellar Testnet and use sponsor-funded Testnet XLM and/or Testnet USDC.
 
 ### 3. Environment Variable Reference
 All network & live Testnet contract IDs are pre-populated in `.env.example`:
@@ -150,7 +150,7 @@ All network & live Testnet contract IDs are pre-populated in `.env.example`:
 | `VELOCE_ROUTER_CONTRACT_ID` / `NEXT_PUBLIC_VELOCE_ROUTER_CONTRACT_ID` | Deployed `VeloceRouter` (`CA4ZJ5XQ...`) |
 | `FEE_FORWARDER_CONTRACT_ID` / `NEXT_PUBLIC_FEE_FORWARDER_CONTRACT_ID` | Deployed `FeeForwarder` (`CC276IPX...`) pre-populated in `.env.example` |
 | `VELOCE_FEE_COLLECTOR` / `NEXT_PUBLIC_VELOCE_FEE_COLLECTOR` | Collector address receiving application-level USDC service fees |
-| `VELOCE_QUOTE_SIGNING_SECRET` | HMAC-SHA256 signing key for `/api/veloce/pay` fee quotes (falls back to process/relayer secret in dev) |
+| `VELOCE_QUOTE_SIGNING_SECRET` | Optional HMAC-SHA256 signing key for `/api/veloce/pay`; falls back to `RELAYER_FALLBACK_SECRET`, then `OZ_RELAYER_API_KEY`, then a process-local random key. Configure the same stable secret across instances in multi-instance deployments. |
 | `OZ_RELAYER_API_KEY` | Primary OpenZeppelin Channels Testnet API key |
 | `OZ_SPONSOR_PUBLIC_KEYS` | Optional comma-separated sponsor `G...` / `M...` keys blocked in `{ xdr }` / `{ func, auth }` |
 | `RELAYER_FALLBACK_SECRET` | Fallback `S...` key for Soroban Testnet RPC sponsoring (`OZ_MAX_RESOURCE_FEE_STROOPS=3000000000`) |
@@ -193,12 +193,14 @@ Note: `.env.example` already pre-populates the live Testnet `FeeForwarder` ID (`
 
 | Area | Status | Notes |
 |---|---|---|
-| `DemoVault` & `RecipientCapPolicy` (V2) | **Live Testnet-verified** | Audited, frozen WASMs deployed (`CBEPEG6K...`, `CAAXBQ4H...`), passkey & session rules verified on Testnet |
+| `DemoVault` & `RecipientCapPolicy` (V2) | **Live Testnet-verified** | Frozen WASMs deployed (`CBEPEG6K...`, `CAAXBQ4H...`), passkey & session rules verified on Testnet |
 | `VeloceRouter` (Phase 1) | **Live Testnet contract & burn transaction verified** | Deployed at `CA4ZJ5XQ...` with live Testnet `bridge_usdc` burn tx `6eb4de14...` (Ledger `6433970`, `$0.00 User XLM`); Base Sepolia Circle attestation lookup & destination `receiveMessage` minting remain separate cross-chain steps |
-| `FeeForwarder` & `/api/veloce/pay` (Phase 2) | **Live Testnet contract & forwarder transaction verified** | Deployed at `CC276IPX...` with live Testnet `forward_bridge` tx `4d2d1767...` (Ledger `6433999`, `$0.00 User XLM`); collects an application-level USDC service fee while the relayer sponsors native XLM gas (not Stellar protocol-native USDC gas); Base Sepolia destination attestation/minting remain separate steps, and `@veloce/stellar` is not published as an external npm package |
-| Client-Side Stealth Payments & Inbox (Phase 3) | **Integrated in UI & exercised alongside live Stellar Testnet burns** | Client-side SECP256k1 stealth address and key derivation using an ERC-5564-inspired scheme with 1-byte view tags, a custom st:base: meta-address format, and off-chain /api/veloce/session announcements (does not call an on-chain ERC5564Announcer contract) (`src/lib/stealth.ts`); local inbox scanning/key recovery are wired into `/transfers` and exercised with live Stellar burns (`6eb4de14...`, `4d2d1767...`); hides recipient's main Base Sepolia wallet while Stellar sender, amount, and timing remain public on-chain, and Base Sepolia `receiveMessage` destination minting remains unexecuted |
+| `FeeForwarder` & `/api/veloce/pay` (Phase 2) | **Live Testnet contract & forwarder transaction verified** | Stellar-side atomic USDC application-fee collector and CCTP bridge forwarder, deployed at `CC276IPX...`, with live Testnet `forward_bridge` tx `4d2d1767...` (Ledger `6433999`); relayer paid the Stellar XLM network fee (the user was charged `$0.00` XLM); attestation retrieval and Base Sepolia minting remain separate asynchronous steps, and `@veloce/stellar` is not published as an external npm package |
+| Client-Side Stealth Address Derivation & Inbox (Phase 3) | **Integrated in UI & exercised alongside live Stellar Testnet burns** | Client-side SECP256k1 stealth address/key derivation using an ERC-5564-inspired scheme with 1-byte view tags and a custom `st:base:` meta-address (`src/lib/stealth.ts`); announcements are publicly retrievable off-chain through `/api/veloce/session` and are not emitted by an on-chain ERC5564Announcer. Fresh addresses reduce direct address linkability but do not guarantee anonymity; Stellar sender, amount, and timing remain public on-chain. Base Sepolia `receiveMessage` destination minting remains unexecuted |
 | Relay & OZ Channels Security | **Local validation hardened; remote OZ server rules unverified** | `src/lib/relaySecurity.ts` blocks empty/SourceAccount/unsigned-XDR/muxed sponsor aliases; public rate limits are in-memory per instance |
 | Fiat Anchor Partners (`SEP-24` / `SEP-45`) | **Live discovery (`stellar.toml`) + sandbox preview** | Live endpoint health check verified; fiat card KYC/settlement execution remains preview-only |
+
+**Fee quote trust boundary:** `GET /api/veloce/pay` creates an HMAC-SHA256 signature over quote fields; `POST` validates that signature, expiry, configured contract/collector, amount consistency, the exact invocation/auth-tree shape, and pinned smart-account WASM before relay submission. The API checks authorization structure, while Soroban enforces the smart-account authorization during execution. The HMAC is not passed to Soroban: `FeeForwarder` does not verify it or enforce the quote's service-fee formula; on-chain it enforces sender authorization, quote expiry, positive fee, destination/amount/finality constraints, and atomic transfers/burn. The signed `quoteId` is not consumed on-chain, so a valid unexpired quote is not single-use. Optional `intentId` deduplication uses local process/store state and is not distributed replay protection.
 
 ---
 
