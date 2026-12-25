@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import NextLink from "next/link";
 import { usePathname } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
@@ -15,6 +15,8 @@ import { VStack } from "@astryxdesign/core/VStack";
 import {
   ChevronDown,
   ChevronRight,
+  Check,
+  Copy,
   Fingerprint,
   Globe,
   KeyRound,
@@ -142,6 +144,30 @@ export function VeloceShell({
   const [mobileProductOpen, setMobileProductOpen] = useState(true);
   const [prevPathname, setPrevPathname] = useState(pathname);
   const [navCount, setNavCount] = useState(0);
+  const [copiedAddress, setCopiedAddress] = useState<string | null>(null);
+  const copyFeedbackTimeout = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
+
+  async function copyActiveAccountAddress() {
+    try {
+      await navigator.clipboard.writeText(smartAccountId);
+      setCopiedAddress(smartAccountId);
+      if (copyFeedbackTimeout.current) {
+        clearTimeout(copyFeedbackTimeout.current);
+      }
+      copyFeedbackTimeout.current = setTimeout(() => {
+        setCopiedAddress(null);
+        copyFeedbackTimeout.current = null;
+      }, 2_000);
+    } catch {
+      setBanner({
+        tone: "error",
+        title: "Could not copy address",
+        detail: "Your browser could not copy the smart account address.",
+      });
+    }
+  }
 
   if (pathname !== prevPathname) {
     setPrevPathname(pathname);
@@ -170,6 +196,15 @@ export function VeloceShell({
       document.body.style.overflow = prevOverflow;
     };
   }, [mobileMenuOpen]);
+
+  useEffect(
+    () => () => {
+      if (copyFeedbackTimeout.current) {
+        clearTimeout(copyFeedbackTimeout.current);
+      }
+    },
+    []
+  );
 
   const isOverviewActive = pathname === "/";
   const isProductActive = PRODUCT_PATHS.some((p) => pathname.startsWith(p));
@@ -205,10 +240,12 @@ export function VeloceShell({
 
             <HStack align="center" gap={2} className="shrink-0">
               {isOwnerConnected && smartAccountId && (
-                <NextLink
-                  href="/wallet"
-                  onClick={() => setMobileMenuOpen(false)}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-[#E9E9EE] bg-[#F7F7FA] px-2.5 py-1 text-[11px] font-medium text-[#111113] transition hover:border-[#5E5CE6]/40 no-underline"
+                <button
+                  type="button"
+                  onClick={() => void copyActiveAccountAddress()}
+                  aria-label="Copy active Passkey Wallet address"
+                  title="Copy wallet address"
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#E9E9EE] bg-[#F7F7FA] px-2.5 py-1 text-[11px] font-medium text-[#111113] transition hover:border-[#5E5CE6]/40 hover:bg-[#F4F3F8] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5E5CE6] focus-visible:ring-offset-2"
                 >
                   <StatusDot
                     variant="success"
@@ -216,9 +253,16 @@ export function VeloceShell({
                     isPulsing
                   />
                   <Text as="span" type="inherit" className="tabular-nums">
-                    {smartAccountId.slice(0, 4)}...{smartAccountId.slice(-4)}
+                    {copiedAddress === smartAccountId
+                      ? "Copied!"
+                      : `${smartAccountId.slice(0, 4)}...${smartAccountId.slice(-4)}`}
                   </Text>
-                </NextLink>
+                  {copiedAddress === smartAccountId ? (
+                    <Check aria-hidden="true" className="h-3 w-3" />
+                  ) : (
+                    <Copy aria-hidden="true" className="h-3 w-3" />
+                  )}
+                </button>
               )}
 
               <button
@@ -382,9 +426,12 @@ export function VeloceShell({
             {/* Desktop Right Action Pills */}
             <HStack align="center" gap={2} className="min-w-0 shrink-0">
               {isOwnerConnected && smartAccountId && (
-                <NextLink
-                  href="/wallet"
-                  className="inline-flex items-center gap-1.5 rounded-full border border-[#E9E9EE] bg-[#F7F7FA] px-3 py-1.5 text-xs font-medium text-[#111113] transition hover:border-[#5E5CE6]/40 no-underline"
+                <button
+                  type="button"
+                  onClick={() => void copyActiveAccountAddress()}
+                  aria-label="Copy active Passkey Wallet address"
+                  title="Copy wallet address"
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#E9E9EE] bg-[#F7F7FA] px-3 py-1.5 text-xs font-medium text-[#111113] transition hover:border-[#5E5CE6]/40 hover:bg-[#F4F3F8] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5E5CE6] focus-visible:ring-offset-2"
                 >
                   <StatusDot
                     variant="success"
@@ -392,9 +439,16 @@ export function VeloceShell({
                     isPulsing
                   />
                   <Text as="span" type="inherit" className="tabular-nums">
-                    {smartAccountId.slice(0, 4)}...{smartAccountId.slice(-4)}
+                    {copiedAddress === smartAccountId
+                      ? "Copied!"
+                      : `${smartAccountId.slice(0, 4)}...${smartAccountId.slice(-4)}`}
                   </Text>
-                </NextLink>
+                  {copiedAddress === smartAccountId ? (
+                    <Check aria-hidden="true" className="h-3.5 w-3.5" />
+                  ) : (
+                    <Copy aria-hidden="true" className="h-3.5 w-3.5" />
+                  )}
+                </button>
               )}
 
               <Button

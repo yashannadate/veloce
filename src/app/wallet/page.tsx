@@ -50,12 +50,68 @@ export default function WalletPage() {
     reconnectWalletAction,
     ownerWithdrawAction,
     renewVaultStorageAction,
+    refreshSnapshot,
+    setBanner,
   } = useVeloce();
 
   const [withdrawAmount, setWithdrawAmount] = useState("1");
   const [accountLookup, setAccountLookup] = useState("");
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [showAllActivity, setShowAllActivity] = useState(false);
+  const [isFunding, setIsFunding] = useState(false);
+
+  async function getTestnetUsdc() {
+    if (!smartAccountId || isFunding) return;
+    setIsFunding(true);
+    setBanner(null);
+    try {
+      const response = await fetch("/api/veloce/faucet", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ address: smartAccountId }),
+      });
+      const result: unknown = await response.json();
+      if (
+        !response.ok ||
+        typeof result !== "object" ||
+        result === null ||
+        !("ok" in result) ||
+        result.ok !== true
+      ) {
+        const message =
+          typeof result === "object" &&
+          result !== null &&
+          "error" in result &&
+          typeof result.error === "string"
+            ? result.error
+            : "Could not add Testnet USDC. Please try again.";
+        throw new Error(message);
+      }
+
+      const transactionHash =
+        "hash" in result && typeof result.hash === "string"
+          ? result.hash
+          : undefined;
+      setBanner({
+        tone: "success",
+        title: "$25 Testnet USDC received",
+        detail: "Your spendable wallet balance is being refreshed.",
+        ...(transactionHash ? { txHash: transactionHash } : {}),
+      });
+      await refreshSnapshot(smartAccountId);
+    } catch (error) {
+      setBanner({
+        tone: "error",
+        title: "Could not add Testnet USDC",
+        detail:
+          error instanceof Error
+            ? error.message
+            : "Please try again shortly.",
+      });
+    } finally {
+      setIsFunding(false);
+    }
+  }
 
   const walletUsdcStr = snapshot
     ? formatStroopsToUsdc(snapshot.usdcBalanceStroops, 2)
@@ -127,6 +183,14 @@ export default function WalletPage() {
             </VStack>
 
             <HStack align="center" gap={3} wrap="wrap">
+              <Button
+                variant="secondary"
+                size="sm"
+                label={isFunding ? "Funding..." : "Get $25 Testnet USDC"}
+                isLoading={isFunding}
+                isDisabled={!smartAccountId || isFunding}
+                onClick={() => void getTestnetUsdc()}
+              />
               <Button
                 as={NextLink}
                 href="/transfers"
