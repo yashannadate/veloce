@@ -10,7 +10,6 @@ import {
   Fingerprint,
   Globe,
   KeyRound,
-  Landmark,
   Shield,
   ShieldAlert,
   ShieldCheck,
@@ -42,50 +41,50 @@ interface LifecycleStep {
 const LIFECYCLE_STEPS: LifecycleStep[] = [
   {
     id: 0,
-    label: "1. Passkey Wallet",
+    label: "1. Biometric Passkey Wallet",
     headline: "Create a smart wallet with Face ID or Touch ID",
     plainEnglish:
       "You tap Create Wallet once and approve a biometric prompt on your phone or laptop. There are zero 12-word recovery phrases or browser extensions.",
     underTheHood:
-      "Your device generates a hardware-backed P-256 credential tied to a programmable Stellar smart account. Only your biometric signature owns the vault.",
+      "Your device generates a hardware-backed WebAuthn P-256 credential tied to a programmable Stellar smart account. Only your biometric signature owns the wallet and vault.",
     zeroGasReason:
-      "Account deployment is sponsored by Veloce's relayer up to 2.0 XLM, so you never need native XLM just to get started.",
+      "Account deployment is sponsored by Veloce's relayer so you never need native XLM just to get started.",
     activeNode: 0,
   },
   {
     id: 1,
-    label: "2. Multi-Rail Funding",
-    headline: "Bring USDC from EVM testnets or fiat partners",
+    label: "2. Policy-Protected Vault",
+    headline: "Lock spending rules into an on-chain firewall",
     plainEnglish:
-      "Move USDC straight into your smart wallet using Circle's cross-chain verification or regulated fiat anchor discovery.",
+      "Before any automation runs, your passkey authorizes a policy setting the maximum cumulative USDC limit, strict vault destination, and expiration timer.",
     underTheHood:
-      "Circle attestations verify source burns across Base, Arbitrum, Ethereum, and Polygon testnets, while anchor metadata previews card and bank routes directly in USDC.",
+      "Dual smart-account context rules pair an Ed25519 session signer with RecipientCapPolicy—restricting USDC transfers strictly to DemoVault within max_cap before expiry.",
     zeroGasReason:
-      "All incoming settlement arrives directly in USDC inside your smart wallet—no separate native token top-up required.",
+      "Policy installation and owner kill-switch revocations are gas-sponsored with $0.00 User XLM.",
     activeNode: 1,
   },
   {
     id: 2,
-    label: "3. On-Chain Policy",
-    headline: "Lock spending rules into an on-chain firewall",
+    label: "3. Zero-Prompt Automated Sessions",
+    headline: "Execute instant deposits while blocking unauthorized calls",
     plainEnglish:
-      "Before any automation runs, your passkey signs one rule setting the maximum USDC allowance, the exact vault destination, and an expiration timer.",
+      "Approved vault deposits execute in one click with zero biometric popups, while transfers to wrong recipients or token approvals fail immediately on-chain.",
     underTheHood:
-      "Two smart-account rules activate together so your temporary session key can only call USDC transfer() targeting Protected Vault up to your chosen cap.",
+      "During validation, the smart account and RecipientCapPolicy verify every parameter before funds move. Violations fail closed so balances and remaining caps stay intact.",
     zeroGasReason:
-      "Rule installation and future revocations are wrapped and gas-sponsored up to 2.0 XLM per transaction.",
+      "Session-signed deposits are relayed cleanly for $0.00 User XLM, and you can revoke access anytime with your passkey.",
     activeNode: 2,
   },
   {
     id: 3,
-    label: "4. Prompt-Free Sessions",
-    headline: "Automate vault deposits cleanly with instant revocation",
+    label: "4. Cross-Chain & Stealth USDC Rails",
+    headline: "Bridge Stellar USDC to one-time Base Sepolia stealth addresses",
     plainEnglish:
-      "Approved deposits execute in one click with zero biometric popups, while wrong recipients or token approvals fail immediately on-chain.",
+      "Send USDC from Stellar to Base Sepolia with zero XLM—optionally paying a small service fee in USDC—and receive privately via one-time addresses unlocked locally.",
     underTheHood:
-      "During validation, the smart account enforces every constraint before funds move. If anything violates the rule, balances and remaining caps stay untouched.",
+      "VeloceRouter atomically pulls USDC and calls Circle TokenMessengerMinter (CCTP), FeeForwarder collects optional USDC service fees with signed quotes, and client-side secp256k1 stealth keys derive one-time 0x... claim addresses.",
     zeroGasReason:
-      "Session-signed deposits are relayed cleanly for 0.00 XLM out of pocket, and you can kill access instantly anytime with your passkey.",
+      "Every Stellar cross-chain transaction is relayed with $0.00 User XLM—either free sponsored or paid via an application-level USDC service fee.",
     activeNode: 3,
   },
 ];
@@ -177,10 +176,10 @@ const FIREWALL_SCENARIOS: Record<FirewallScenarioId, FirewallScenario> = {
 };
 
 const PIPELINE_NODES = [
-  { label: "User Passkey", icon: Fingerprint },
-  { label: "Scoped Session Key", icon: KeyRound },
-  { label: "RecipientCapPolicy Firewall", icon: ShieldCheck },
-  { label: "Protected Vault", icon: Landmark },
+  { label: "Biometric Passkey Wallet", icon: Fingerprint },
+  { label: "RecipientCapPolicy Vault", icon: ShieldCheck },
+  { label: "Zero-Prompt Sessions", icon: KeyRound },
+  { label: "VeloceRouter · Stealth Rails", icon: Globe },
 ];
 
 export default function HowItWorksPage() {
@@ -702,11 +701,11 @@ export default function HowItWorksPage() {
                   <Globe className="h-5 w-5" />
                 </VStack>
                 <Heading level={3} className="text-lg font-medium text-[#111113]">
-                  Sponsored Gas Relayer (2.0 XLM cap)
+                  Zero-XLM Cross-Chain &amp; Stealth
                 </Heading>
                 <Text size="sm" className="leading-relaxed text-[#475569]">
-                  Transactions are submitted through our sponsored gas path up to
-                  2.0 XLM per call so users only hold USDC.
+                  Bridge Stellar USDC via VeloceRouter or FeeForwarder (USDC fee)
+                  to one-time Base Sepolia stealth addresses with $0.00 User XLM.
                 </Text>
               </VStack>
             </Card>

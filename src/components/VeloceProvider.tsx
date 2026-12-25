@@ -107,8 +107,28 @@ function sanitizeUiError(
     return "Blocked by on-chain policy: delegated sessions only allow direct USDC transfers.";
   }
   if (
-    actionContext !== "bridge" &&
+    actionContext === "withdraw" &&
+    /InsufficientBalance|Error\(Contract,\s*#4\b\)/i.test(raw)
+  ) {
+    return "Withdrawal amount exceeds your Protected Vault balance.";
+  }
+  if (
+    actionContext === "withdraw" &&
+    /ZeroAmount|Error\(Contract,\s*#3\b\)|Amount must be greater than zero/i.test(
+      raw
+    )
+  ) {
+    return "Enter a valid USDC amount greater than zero.";
+  }
+  if (
+    (actionContext === "deposit" || actionContext === "policy") &&
     /PolicyExpired|Error\(Contract,\s*#13\b\)|Session expired \(/i.test(raw)
+  ) {
+    return "Your spending policy window has expired. Authorize a fresh policy to continue.";
+  }
+  if (
+    actionContext === "security" &&
+    /PolicyExpired|Session expired \(/i.test(raw)
   ) {
     return "Your spending policy window has expired. Authorize a fresh policy to continue.";
   }
@@ -167,7 +187,15 @@ function sanitizeUiError(
   ) {
     return cleaned.slice(0, 200);
   }
-  if (/\b[CGS][A-Z2-7]{20,}\b/.test(cleaned) || /stack|XDR/i.test(cleaned)) {
+  if (
+    actionContext === "withdraw" &&
+    (/HostError|\[\d+\]|Owner withdraw failed/i.test(raw) ||
+      /\b[CGS][A-Z2-7]{20,}\b/.test(cleaned) ||
+      /stack|XDR/i.test(cleaned))
+  ) {
+    return fallback;
+  }
+  if (/\b[CGS][A-Z2-7]{20,}\b/.test(cleaned) || /stack|XDR|HostError/i.test(cleaned)) {
     return fallback;
   }
   return cleaned.length > 180 ? `${cleaned.slice(0, 177)}...` : cleaned;
@@ -1053,7 +1081,8 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
           title: "Withdrawal Failed",
           detail: sanitizeUiError(
             err,
-            "Could not complete owner withdrawal. Verify vault balance and passkey confirmation."
+            "Could not complete owner withdrawal. Verify vault balance and passkey confirmation.",
+            "withdraw"
           ),
         });
       } finally {
@@ -1248,6 +1277,20 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
         }
         const confirmedOutcome = result.outcome;
         if (confirmedOutcome.status !== "confirmed") return undefined;
+        const sentFormatted = Number(params.amountUsdc).toFixed(2);
+        const feeFormatted = params.quote
+          ? formatStroopsToUsdc(BigInt(params.quote.feeStroops), 2)
+          : "0.25";
+        setBanner({
+          tone: "success",
+          title: params.useFeeForwarder
+            ? "USDC Transfer Sent (USDC Fee Paid)"
+            : "USDC Transfer Sent (Free Sponsored Gas)",
+          detail: params.useFeeForwarder
+            ? `Sent $${sentFormatted} USDC + $${feeFormatted} service fee to Base Sepolia with $0.00 User XLM.`
+            : `Sent $${sentFormatted} USDC to Base Sepolia with $0.00 User XLM.`,
+          txHash: confirmedOutcome.txHash,
+        });
         await runPostConfirmationTasks(confirmedOutcome, [
           () => loadSnapshot(smartAccountId, kit),
           () =>
@@ -1274,15 +1317,6 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
             txHash: confirmedOutcome.txHash,
             ledger: confirmedOutcome.ledger,
             status: "success",
-          }),
-          () => setBanner({
-            tone: "success",
-            title: "Stellar Burn Confirmed",
-            detail:
-              params.useFeeForwarder
-                ? "FeeForwarder collected USDC service fee ($0.00 User XLM) and VeloceRouter accepted the burn."
-                : "VeloceRouter accepted the Stellar Testnet burn request. Track Circle attestation before destination settlement.",
-            txHash: confirmedOutcome.txHash,
           }),
         ]);
         return confirmedOutcome.txHash;

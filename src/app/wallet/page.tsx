@@ -71,6 +71,20 @@ export default function WalletPage() {
       )
     : "0.00";
 
+  const cleanedWithdraw = withdrawAmount.trim();
+  let withdrawStroops: bigint | null = null;
+  if (/^\d+(?:\.\d{1,7})?$/.test(cleanedWithdraw)) {
+    const [whole, frac = ""] = cleanedWithdraw.split(".");
+    withdrawStroops = BigInt(`${whole}${frac.padEnd(7, "0")}`);
+  }
+  const availableVaultStroops = snapshot?.vaultBalanceStroops ?? 0n;
+  const exceedsVaultBalance =
+    withdrawStroops !== null &&
+    snapshot !== null &&
+    withdrawStroops > availableVaultStroops;
+  const isWithdrawAmountInvalid =
+    withdrawStroops === null || withdrawStroops <= 0n;
+
   return (
     <VeloceShell theme="light">
       <Section variant="transparent" padding={0}>
@@ -278,28 +292,44 @@ export default function WalletPage() {
                     </VStack>
                   </HStack>
 
-                  <HStack align="end" gap={3} wrap="wrap">
-                    <VStack className="flex-1 min-w-[160px]">
-                      <TextInput
-                        label="Withdrawal Amount (USDC)"
-                        value={withdrawAmount}
-                        onChange={(val) => setWithdrawAmount(val)}
-                        placeholder="1.00"
-                        inputMode="decimal"
-                        width="100%"
+                  <VStack gap={2} width="100%">
+                    <HStack align="end" gap={2} wrap="wrap">
+                      <VStack className="flex-1 min-w-[160px]">
+                        <TextInput
+                          label="Withdrawal Amount (USDC)"
+                          value={withdrawAmount}
+                          onChange={(val) => setWithdrawAmount(val)}
+                          placeholder="1.00"
+                          inputMode="decimal"
+                          width="100%"
+                        />
+                      </VStack>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        label="Max"
+                        isDisabled={availableVaultStroops <= 0n}
+                        onClick={() => setWithdrawAmount(vaultUsdcStr)}
                       />
-                    </VStack>
-                    <Button
-                      variant="primary"
-                      label="Withdraw to Wallet"
-                      icon={<Fingerprint className="h-4 w-4" />}
-                      isLoading={busyAction === "ownerWithdraw"}
-                      isDisabled={
-                        busyAction !== null && busyAction !== "ownerWithdraw"
-                      }
-                      onClick={() => void ownerWithdrawAction(withdrawAmount)}
-                    />
-                  </HStack>
+                      <Button
+                        variant="primary"
+                        label="Withdraw to Wallet"
+                        icon={<Fingerprint className="h-4 w-4" />}
+                        isLoading={busyAction === "ownerWithdraw"}
+                        isDisabled={
+                          exceedsVaultBalance ||
+                          isWithdrawAmountInvalid ||
+                          (busyAction !== null && busyAction !== "ownerWithdraw")
+                        }
+                        onClick={() => void ownerWithdrawAction(withdrawAmount)}
+                      />
+                    </HStack>
+                    {exceedsVaultBalance && (
+                      <Text size="xsm" className="text-rose-600">
+                        Exceeds available vault balance (${vaultUsdcStr})
+                      </Text>
+                    )}
+                  </VStack>
                 </VStack>
 
                 {/* Inline Callout Strip to Policy Engine */}

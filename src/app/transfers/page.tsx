@@ -881,16 +881,24 @@ export default function TransfersPage() {
                     {recipientMode === "stealth" ? (
                       <VStack gap={2} width="100%">
                         <TextInput
-                          label="Recipient Private Address Link"
+                          label="Recipient Private Address Link (st:base:...)"
                           value={stealthMetaInput}
                           onChange={handleStealthMetaChange}
-                          placeholder="Paste st:base:... or click Test with My Private Address"
+                          placeholder="Paste recipient's st:base:... link or click 'Test with My Private Address' above"
                           inputMode="text"
                           width="100%"
                         />
-                        {stealthDeriveError && (
+                        {!stealthMetaInput.trim() ? (
+                          <Text size="xsm" className="text-[#475569]">
+                            Enter a Veloce private receive link (starts with st:base:...) or click Test with My Private Address above to auto-fill one.
+                          </Text>
+                        ) : stealthDeriveError ? (
                           <Banner status="warning" title={stealthDeriveError} />
-                        )}
+                        ) : derivedStealth ? (
+                          <Text size="xsm" className="text-emerald-700">
+                            Valid private receive link detected—one-time Base Sepolia destination ready below.
+                          </Text>
+                        ) : null}
                         {derivedStealth && (
                           <Card
                             padding={3}
@@ -1540,6 +1548,9 @@ export default function TransfersPage() {
                                       {recovered.revealed
                                         ? recovered.stealthPrivateKey
                                         : "•••••••••••••••••••••••••••••••• (unlocked on-device)"}
+                                    </Text>
+                                    <Text size="xsm" className="leading-relaxed text-[#475569]">
+                                      How to claim: Copy this one-time private key and import it into MetaMask or any Base Sepolia wallet (Import Account → Private Key) to access your USDC once Circle verification completes.
                                     </Text>
                                   </VStack>
                                 )}

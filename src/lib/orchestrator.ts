@@ -1223,7 +1223,7 @@ export async function executeNegativeAttackProof(params: {
       ? new Contract(env.usdcTokenId).call(
           "transfer",
           Address.fromString(params.smartAccountId).toScVal(),
-          Address.fromString(deterministicAttacker).toScVal(),
+          Address.fromString(env.routerContractId).toScVal(),
           nativeToScVal(amountStroops, { type: "i128" })
         )
       : new Contract(env.usdcTokenId).call(
@@ -1446,11 +1446,13 @@ export async function executeOwnerWithdraw(params: {
     parseResultXdr: (val) => val,
   });
 
+  if (assembled.simulation && RpcApi.isSimulationError(assembled.simulation)) {
+    throw new Error(assembled.simulation.error);
+  }
+
   const submitRes = await params.kit.signAndSubmit(assembled);
   if (!submitRes.success) {
-    throw new Error(
-      `Owner withdraw failed [${submitRes.error.code}]: ${submitRes.error.message}`
-    );
+    throw new Error(submitRes.error.message || `Owner withdraw failed [${submitRes.error.code}]`);
   }
 
   await recordPublicSessionEvent({
