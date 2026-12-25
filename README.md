@@ -81,7 +81,7 @@ flowchart LR
 | `DemoVault` (`demo_vault.wasm`) | [`CBEPEG6KSYKJTULXDQF4DZESHLQXTEMK6B2ZJAQFJIHNX6HDN7T6Q3R4`](https://stellar.expert/explorer/testnet/contract/CBEPEG6KSYKJTULXDQF4DZESHLQXTEMK6B2ZJAQFJIHNX6HDN7T6Q3R4) | `5,488` bytes (`247d740ca75f4d9c40d73cb6aead6e43ac84bad6b673e49c26a03b6f61c1618e`) | **Live on Testnet (Frozen v2)** |
 | `RecipientCapPolicy` (`recipient_policy.wasm`) | [`CAAXBQ4HPYEM7EO75IFDHTQHPMZVP52FSYV2NGYDGJKUWGQH2HSBTBFH`](https://stellar.expert/explorer/testnet/contract/CAAXBQ4HPYEM7EO75IFDHTQHPMZVP52FSYV2NGYDGJKUWGQH2HSBTBFH) | `13,397` bytes (`6891eb4af77f4093b44f60d85b5d7e251a62cc3568d17b51a67a1f01e2f8b191`) | **Live on Testnet (Frozen v2)** |
 | `VeloceRouter` (`veloce_router.wasm`) | [`CA4ZJ5XQMK3JXCOM2UNK6HTUHADHIZBAYTYJUDN4YA24V2KYRGOH33M3`](https://stellar.expert/explorer/testnet/contract/CA4ZJ5XQMK3JXCOM2UNK6HTUHADHIZBAYTYJUDN4YA24V2KYRGOH33M3) | `6,745` bytes (`fafe84852c17d1d0d20765794f7f82fd18c120117a5334a2340a10a37f4f0902`) | **Live on Testnet (Phase 1)** |
-| `FeeForwarder` (`contracts/fee-forwarder`) | [`CC276IPXWBCKI3VNJAYYOH75BJDYD3OMZ7B3DMD32SYIBF2Y7QAL6SXS`](https://stellar.expert/explorer/testnet/contract/CC276IPXWBCKI3VNJAYYOH75BJDYD3OMZ7B3DMD32SYIBF2Y7QAL6SXS) | Deployed & verified on Stellar Testnet via [`https://stellar.expert`](https://stellar.expert/explorer/testnet/contract/CC276IPXWBCKI3VNJAYYOH75BJDYD3OMZ7B3DMD32SYIBF2Y7QAL6SXS) | **Live on Testnet (Phase 2)** |
+| `FeeForwarder` (`contracts/fee-forwarder`) | [`CC276IPXWBCKI3VNJAYYOH75BJDYD3OMZ7B3DMD32SYIBF2Y7QAL6SXS`](https://stellar.expert/explorer/testnet/contract/CC276IPXWBCKI3VNJAYYOH75BJDYD3OMZ7B3DMD32SYIBF2Y7QAL6SXS) | Verified on Stellar Testnet (`contracts/fee-forwarder`) | **Live on Testnet (Phase 2)** |
 
 ### Shared Stellar & Base Sepolia Testnet Infrastructure
 | Component | Address / Identifier |
@@ -134,7 +134,7 @@ All network & live Testnet contract IDs are pre-populated in `.env.example`:
 | `OZ_SPONSOR_PUBLIC_KEYS` | Optional comma-separated sponsor `G...` / `M...` keys blocked in `{ xdr }` / `{ func, auth }` |
 | `RELAYER_FALLBACK_SECRET` | Fallback `S...` key for Soroban Testnet RPC sponsoring (`OZ_MAX_RESOURCE_FEE_STROOPS=3000000000`) |
 
-### 4. Deploy `FeeForwarder` to Testnet (When Ready)
+### 4. (Optional) Deploy Your Own `FeeForwarder` Instance to Testnet
 ```bash
 stellar contract build --manifest-path contracts/fee-forwarder/Cargo.toml
 stellar contract deploy \
@@ -147,7 +147,7 @@ stellar contract deploy \
   --fee_collector "$(stellar keys address deployer)" \
   --veloce_router CA4ZJ5XQMK3JXCOM2UNK6HTUHADHIZBAYTYJUDN4YA24V2KYRGOH33M3
 ```
-Set `NEXT_PUBLIC_FEE_FORWARDER_CONTRACT_ID` and `FEE_FORWARDER_CONTRACT_ID` in `.env.local` to the returned `C...` ID.
+Note: `.env.example` already pre-populates the live Testnet `FeeForwarder` ID (`CC276IPXWBCKI3VNJAYYOH75BJDYD3OMZ7B3DMD32SYIBF2Y7QAL6SXS`). If you deploy your own instance, update `NEXT_PUBLIC_FEE_FORWARDER_CONTRACT_ID` and `FEE_FORWARDER_CONTRACT_ID` in `.env.local` to the returned `C...` ID.
 
 ---
 
