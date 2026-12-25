@@ -82,6 +82,13 @@ export interface CreateVeloceWalletOptions {
   autoFund?: boolean;
 }
 
+export interface PolicyStepProgress {
+  step: number;
+  totalSteps: number;
+  phase: "awaiting_passkey" | "confirming_on_chain";
+  ruleId?: number;
+}
+
 export interface SetupExecutorDualRulesParams {
   /** Session public key (`G...` Ed25519 public key). */
   sessionPublicKey: string;
@@ -91,6 +98,8 @@ export interface SetupExecutorDualRulesParams {
   maxCapStroops: bigint | number;
   /** Rule & policy lifetime in ledgers from current ledger (defaults to `17280`). */
   ttlLedgers?: number;
+  /** Optional progress callback notified before each on-chain signature/confirmation step. */
+  onProgress?: (progress: PolicyStepProgress) => void;
 }
 
 export interface DualRuleSetupResult {
@@ -193,6 +202,8 @@ export interface RevokeExecutorRuleParams {
   ruleIds?: number[];
   /** Optional session public key (`G...`) to match and revoke only rules containing it. */
   sessionPublicKey?: string;
+  /** Optional progress callback notified before each on-chain revocation step. */
+  onProgress?: (progress: PolicyStepProgress) => void;
 }
 
 export interface RevokeExecutorRuleResult {
@@ -863,6 +874,7 @@ export async function setupExecutorDualRules(
   const signerType = params.sessionSignerType ?? "ed25519";
 
   // Rule A: submit then resolve committed rule ID
+  params.onProgress?.({ step: 1, totalSteps: 2, phase: "awaiting_passkey" });
   const { usdcRuleTxHash } = await submitUsdcPolicyRule(
     kit,
     {
@@ -873,6 +885,7 @@ export async function setupExecutorDualRules(
     },
     envOverrides
   );
+  params.onProgress?.({ step: 1, totalSteps: 2, phase: "confirming_on_chain" });
   const usdcRuleId = await resolveUsdcPolicyRuleId(
     kit,
     {
@@ -886,6 +899,7 @@ export async function setupExecutorDualRules(
   // Rule B: submit first, then resolve committed rule ID separately.
   let vaultRuleTxHash: string | undefined;
   try {
+    params.onProgress?.({ step: 2, totalSteps: 2, phase: "awaiting_passkey" });
     ({ vaultRuleTxHash } = await submitDemoVaultRule(
       kit,
       {
@@ -922,6 +936,7 @@ export async function setupExecutorDualRules(
   }
 
   try {
+    params.onProgress?.({ step: 2, totalSteps: 2, phase: "confirming_on_chain" });
     const vaultRuleId = await resolveDemoVaultRuleId(
       kit,
       {
@@ -1021,12 +1036,27 @@ export async function revokeExecutorRule(
       .map((rule) => rule.id);
   }
 
+  const uniqueRuleIds = Array.from(new Set(targetRuleIds));
+  const totalSteps = uniqueRuleIds.length;
   const revokedRuleIds: number[] = [];
   const txHashes: string[] = [];
 
-  for (const ruleId of targetRuleIds) {
+  for (const [index, ruleId] of uniqueRuleIds.entries()) {
+    const step = index + 1;
+    params.onProgress?.({
+      step,
+      totalSteps,
+      phase: "awaiting_passkey",
+      ruleId,
+    });
     const removeTx = await kit.rules.remove(ruleId);
     const submitRes = await kit.signAndSubmitAdmin(removeTx);
+    params.onProgress?.({
+      step,
+      totalSteps,
+      phase: "confirming_on_chain",
+      ruleId,
+    });
     const hash = assertTxSuccess(submitRes, `Remove context rule #${ruleId}`);
     revokedRuleIds.push(ruleId);
     txHashes.push(hash);

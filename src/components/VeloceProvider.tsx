@@ -38,7 +38,7 @@ import {
 } from "@/lib/orchestrator";
 import type { PublicSessionEvent } from "@/lib/db";
 import type { SignedFeeQuote } from "@/lib/feeForwarder";
-import { clearActiveFailedBridgeIntent, hasMatchingPublicEvent, runPostConfirmationTasks, subscribeToBridgeIntents } from "@/lib/relayClient";
+import { clearStaleOrFailedBridgeIntent, hasMatchingPublicEvent, runPostConfirmationTasks, subscribeToBridgeIntents } from "@/lib/relayClient";
 import type { VeloceTabKey } from "@/sdk/VeloceModal";
 
 const DEFAULT_DEMO_ACCOUNT =
@@ -52,6 +52,10 @@ type ErrorActionContext =
   | "wallet"
   | "security"
   | "ttl";
+
+function clearUnbroadcastBridgeIntent(accountId: string): boolean {
+  return clearStaleOrFailedBridgeIntent(accountId);
+}
 
 function redactAndShortenMessage(raw: string): string {
   return raw
@@ -102,10 +106,26 @@ function sanitizeUiError(
   if (/InvalidFunction|Error\(Contract,\s*#8\b\)/i.test(raw)) {
     return "Blocked by on-chain policy: delegated sessions only allow direct USDC transfers.";
   }
-  if (/PolicyExpired|Error\(Contract,\s*#13\b\)|Session expired \(/i.test(raw)) {
+  if (
+    actionContext !== "bridge" &&
+    /PolicyExpired|Error\(Contract,\s*#13\b\)|Session expired \(/i.test(raw)
+  ) {
     return "Your spending policy window has expired. Authorize a fresh policy to continue.";
   }
   if (
+    actionContext === "bridge" &&
+    /Error\(Contract,\s*#13\b\)/i.test(raw)
+  ) {
+    return "USDC balance or trustline check failed on Stellar Testnet. Confirm your Passkey Wallet holds sufficient USDC and retry.";
+  }
+  if (
+    actionContext === "bridge" &&
+    /Error\(Auth|InvalidAction/i.test(raw)
+  ) {
+    return "Passkey authorization failed or expired. Reconnect your passkey wallet and retry.";
+  }
+  if (
+    actionContext !== "bridge" &&
     /NoAuthenticatedSigners|Error\(Contract,\s*#5\b\)|SignerNotFound|Error\(Contract,\s*#2004\b\)|InvalidAction|Error\(Auth/i.test(
       raw
     )
@@ -114,6 +134,7 @@ function sanitizeUiError(
     return `Session authorization rejected (${summary}). Session key changed or policy not active—click Re-Authorize Policy on /policy.`;
   }
   if (
+    actionContext !== "bridge" &&
     /NotInstalled|Error\(Contract,\s*#2\b\)|ContextRuleNotFound|Error\(Contract,\s*#3000\b\)/i.test(
       raw
     )
@@ -166,6 +187,15 @@ export interface AttackOutcome {
   onChainSubmitted: boolean;
 }
 
+export interface PolicyOperationProgress {
+  kind: "setup" | "revoke";
+  currentStep: number;
+  totalSteps: number;
+  phase: "awaiting_passkey" | "confirming_on_chain";
+  stepTitle: string;
+  stepDescription: string;
+}
+
 interface VeloceContextValue {
   relayerHealth: RelayerHealthStatus | null;
   kit: SmartAccountKit | null;
@@ -179,6 +209,7 @@ interface VeloceContextValue {
   isSyncing: boolean;
   lastSyncedAt: string | null;
   banner: ActionBanner | null;
+  policyProgress: PolicyOperationProgress | null;
   setBanner: (banner: ActionBanner | null) => void;
   lastTxHash?: string;
   modalOpen: boolean;
@@ -210,6 +241,7 @@ interface VeloceContextValue {
     };
   }) => Promise<string | undefined>;
   clearFailedBridgeIntentAction: () => void;
+  resetBridgeModeStateAction: () => void;
   renewVaultStorageAction: () => Promise<void>;
   rotateSessionKeyAction: () => void;
 }
@@ -232,6 +264,8 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [banner, setBanner] = useState<ActionBanner | null>(null);
+  const [policyProgress, setPolicyProgress] =
+    useState<PolicyOperationProgress | null>(null);
   const [lastTxHash, setLastTxHash] = useState<string | undefined>(undefined);
   const [modalOpen, setModalOpen] = useState(false);
   const [modalTab, setModalTab] = useState<VeloceTabKey>("passkey");
@@ -541,6 +575,7 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
 
   const setupPolicyAction = useCallback(
     async (capUsdc: string, ttlLedgers = DEFAULT_RULE_TTL_LEDGERS) => {
+      if (busyActionRef.current) return;
       if (!kit || !kit.isConnected || kit.contractId !== smartAccountId) {
         setBanner({
           tone: "error",
@@ -551,7 +586,17 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
         return;
       }
       setBusyAction("setupDualRules");
+      busyActionRef.current = "setupDualRules";
       setBanner(null);
+      setPolicyProgress({
+        kind: "setup",
+        currentStep: 1,
+        totalSteps: 2,
+        phase: "awaiting_passkey",
+        stepTitle: "Step 1 of 2: Approve Spending Cap Rule",
+        stepDescription:
+          "Confirm with your passkey to lock your cumulative USDC limit and transfers-only policy on-chain.",
+      });
       try {
         const res = await installSessionDualRules({
           kit,
@@ -559,6 +604,26 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
           sessionPublicKey: sessionSigner.publicKey,
           maxCapUsdc: capUsdc,
           ttlLedgers,
+          onProgress: ({ step, totalSteps, phase }) => {
+            setPolicyProgress({
+              kind: "setup",
+              currentStep: step,
+              totalSteps,
+              phase,
+              stepTitle:
+                step === 1
+                  ? "Step 1 of 2: Approve Spending Cap Rule"
+                  : "Step 2 of 2: Pair Protected Vault Access",
+              stepDescription:
+                step === 1
+                  ? phase === "awaiting_passkey"
+                    ? "Confirm with your passkey to lock your cumulative USDC limit and transfers-only policy on-chain."
+                    : "Confirming your spending cap rule on Stellar Testnet before Step 2..."
+                  : phase === "awaiting_passkey"
+                    ? "First confirmation succeeded. Confirm once more with your passkey to pair your Protected Vault so automated deposits work."
+                    : "Activating your Protected Vault rule on Stellar Testnet...",
+            });
+          },
         });
         setLastTxHash(res.vaultRuleTxHash);
         await loadSnapshot(
@@ -602,6 +667,8 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
           });
         }
       } finally {
+        setPolicyProgress(null);
+        busyActionRef.current = null;
         setBusyAction(null);
       }
     },
@@ -609,6 +676,7 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
   );
 
   const revokePolicyAction = useCallback(async () => {
+    if (busyActionRef.current) return;
     if (!kit || !kit.isConnected || kit.contractId !== smartAccountId) {
       setBanner({
         tone: "error",
@@ -617,8 +685,28 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
       });
       return;
     }
+    const knownCount = [snapshot?.usdcRule?.id, snapshot?.vaultRule?.id].filter(
+      (id): id is number => typeof id === "number"
+    ).length;
+    const initialTotal = knownCount === 1 ? 1 : 2;
+
     setBusyAction("revokeRules");
+    busyActionRef.current = "revokeRules";
     setBanner(null);
+    setPolicyProgress({
+      kind: "revoke",
+      currentStep: 1,
+      totalSteps: initialTotal,
+      phase: "awaiting_passkey",
+      stepTitle:
+        initialTotal === 1
+          ? "Confirm Passkey to Revoke Access"
+          : "Step 1 of 2: Disable Spending Rule",
+      stepDescription:
+        initialTotal === 1
+          ? "Confirm with your passkey to remove the remaining session permission on-chain."
+          : "Confirm with your passkey to disable session USDC spending immediately (followed by clearing vault access).",
+    });
     try {
       const res = await revokeSessionDualRules({
         kit,
@@ -626,6 +714,34 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
         usdcRuleId: snapshot?.usdcRule?.id,
         vaultRuleId: snapshot?.vaultRule?.id,
         sessionPublicKey: sessionSigner.publicKey,
+        onProgress: ({ step, totalSteps, phase }) => {
+          setPolicyProgress({
+            kind: "revoke",
+            currentStep: step,
+            totalSteps,
+            phase,
+            stepTitle:
+              totalSteps === 1
+                ? "Confirm Passkey to Revoke Access"
+                : `Step ${step} of ${totalSteps}: ${
+                    step === 1
+                      ? "Disable Spending Rule"
+                      : "Clear Vault Execution Rule"
+                  }`,
+            stepDescription:
+              totalSteps === 1
+                ? phase === "awaiting_passkey"
+                  ? "Confirm with your passkey to remove the remaining session permission on-chain."
+                  : "Confirming revocation on Stellar Testnet..."
+                : step === 1
+                  ? phase === "awaiting_passkey"
+                    ? "Confirm with your passkey to disable session USDC spending immediately."
+                    : "Disabling spending rule on Stellar Testnet before Step 2..."
+                  : phase === "awaiting_passkey"
+                    ? "First rule removed. Confirm once more with your passkey to finish clearing vault permissions."
+                    : "Finalizing full session revocation on Stellar Testnet...",
+          });
+        },
       });
       if (res.txHashes[0]) setLastTxHash(res.txHashes[0]);
       await loadSnapshot(smartAccountId, kit);
@@ -652,6 +768,8 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
         ),
       });
     } finally {
+      setPolicyProgress(null);
+      busyActionRef.current = null;
       setBusyAction(null);
     }
   }, [kit, smartAccountId, snapshot, sessionSigner.publicKey, loadSnapshot, pushEvent]);
@@ -946,11 +1064,58 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
   );
 
   const clearFailedBridgeIntentAction = useCallback(() => {
-    if (!smartAccountId || !clearActiveFailedBridgeIntent(smartAccountId)) {
-      setBanner({ tone: "info", title: "Bridge Intent Not Cleared", detail: "Only a locally recorded, verified failed bridge intent can be cleared. Pending or unknown transaction hashes remain locked for reconciliation." });
+    const cleared = smartAccountId
+      ? clearStaleOrFailedBridgeIntent(smartAccountId)
+      : false;
+    if (!cleared) {
+      setBanner((current) => {
+        if (
+          current?.title === "Bridge Preparation Failed" ||
+          current?.title === "CCTP Bridge Failed" ||
+          current?.title === "Bridge Outcome Unknown"
+        ) {
+          return {
+            tone: "info",
+            title: "Ready to Send USDC",
+            detail: "Cleared previous bridge error state. You can send a new transfer.",
+          };
+        }
+        return {
+          tone: "info",
+          title: "Bridge Intent Not Cleared",
+          detail:
+            "A pending transaction hash is still awaiting confirmation; wait or reconcile before sending another transfer.",
+        };
+      });
       return;
     }
-    setBanner({ tone: "info", title: "Failed Bridge Intent Cleared", detail: "You can now intentionally prepare a new bridge payment." });
+    setBanner({
+      tone: "info",
+      title: "Failed Bridge Intent Cleared",
+      detail: "You can now switch modes and send a new USDC transfer.",
+    });
+  }, [smartAccountId]);
+
+  const resetBridgeModeStateAction = useCallback(() => {
+    if (smartAccountId) {
+      clearStaleOrFailedBridgeIntent(smartAccountId);
+    }
+    setBanner((current) => {
+      if (!current) return null;
+      const bridgeTitles = new Set([
+        "CCTP Bridge Failed",
+        "Bridge Preparation Failed",
+        "Bridge Outcome Unknown",
+        "USDC Service Quote Required",
+        "USDC Fee Forwarding Unavailable",
+        "Insufficient Wallet USDC",
+        "Invalid Bridge Amount",
+        "Failed Bridge Intent Cleared",
+        "Bridge Intent Not Cleared",
+        "Ready to Send USDC",
+      ]);
+      return bridgeTitles.has(current.title) ? null : current;
+    });
   }, [smartAccountId]);
 
   const routerBridgeAction = useCallback(
@@ -998,9 +1163,9 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
         if (params.quote.feeForwarderConfigured === false) {
           setBanner({
             tone: "error",
-            title: "FeeForwarder Not Yet Deployed",
+            title: "USDC Fee Forwarding Unavailable",
             detail:
-              "Set NEXT_PUBLIC_FEE_FORWARDER_CONTRACT_ID after Testnet deployment, or switch off FeeForwarder to bridge directly via deployed VeloceRouter.",
+              "USDC fee forwarding is not active on this network yet. Switch to Direct Router in the fee panel to send via VeloceRouter.",
           });
           return undefined;
         }
@@ -1029,6 +1194,9 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
         });
         return undefined;
       }
+
+      // Clean up any stale pre-flight (`created` without `txHash`) or previously failed lock before starting.
+      clearUnbroadcastBridgeIntent(smartAccountId);
 
       setBusyAction("routerBridge");
       busyActionRef.current = "routerBridge";
@@ -1119,12 +1287,14 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
         ]);
         return confirmedOutcome.txHash;
       } catch (err) {
+        // Pre-flight failure or cancelled passkey prompt before broadcast: clear local pre-flight lock so retries work immediately.
+        clearUnbroadcastBridgeIntent(smartAccountId);
         setBanner({
           tone: "error",
           title: "Bridge Preparation Failed",
           detail: sanitizeUiError(
             err,
-            "Could not prepare or authorize the VeloceRouter bridge request.",
+            "Could not prepare or authorize the USDC transfer.",
             "bridge"
           ),
         });
@@ -1215,6 +1385,7 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
         isSyncing,
         lastSyncedAt,
         banner,
+        policyProgress,
         setBanner,
         lastTxHash,
         modalOpen,
@@ -1233,6 +1404,7 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
         ownerWithdrawAction,
         routerBridgeAction,
         clearFailedBridgeIntentAction,
+        resetBridgeModeStateAction,
         renewVaultStorageAction,
         rotateSessionKeyAction,
       }}

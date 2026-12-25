@@ -153,6 +153,54 @@ export function clearActiveFailedBridgeIntent(
   }
 }
 
+/**
+ * Clears any locally recorded failed, unbroadcast (`created` without `txHash`),
+ * hashless `unknown`, or corrupt bridge intent lock for `smartAccountId` while
+ * preserving active `submitted` or `unknown` intents that already hold a 64-hex `txHash`.
+ */
+export function clearStaleOrFailedBridgeIntent(
+  smartAccountId: string,
+  storage: IntentStorage | undefined = getBrowserStorage()
+): boolean {
+  if (!storage || !smartAccountId) return false;
+  try {
+    const activeKey = activeIntentKey(smartAccountId);
+    const intentId = storage.getItem(activeKey);
+    if (!intentId) return false;
+    const key = intentKey(smartAccountId, intentId);
+    const raw = storage.getItem(key);
+    if (!raw) {
+      storage.removeItem(activeKey);
+      return true;
+    }
+    let record: BrowserBridgeIntent | null = null;
+    try {
+      record = JSON.parse(raw) as BrowserBridgeIntent | null;
+    } catch {
+      record = null;
+    }
+    if (!record) {
+      storage.removeItem(key);
+      storage.removeItem(activeKey);
+      return true;
+    }
+    const hasValidHash =
+      typeof record.txHash === "string" && /^[0-9a-f]{64}$/i.test(record.txHash);
+    if (
+      record.state === "failed" ||
+      record.state === "confirmed" ||
+      (!hasValidHash && record.state !== "submitted")
+    ) {
+      storage.removeItem(key);
+      storage.removeItem(activeKey);
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export function subscribeToBridgeIntents(
   smartAccountId: string,
   listener: (intent: BrowserBridgeIntent) => void

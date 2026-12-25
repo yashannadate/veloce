@@ -1,5 +1,18 @@
 import { Address, nativeToScVal, xdr } from "@stellar/stellar-sdk";
 import type { Server as RpcServer } from "@stellar/stellar-sdk/rpc";
+export { assertRouterBridgeAuthorizationEntry } from "./veloceRouter.ts";
+
+export function extractAuthorizedCredentialAddress(
+  credentials: xdr.SorobanCredentials
+): string | undefined {
+  if (credentials.type === "sorobanCredentialsAddress") {
+    return Address.fromScAddress(credentials.address.address).toString();
+  }
+  if (credentials.type === "sorobanCredentialsAddressV2") {
+    return Address.fromScAddress(credentials.addressV2.address).toString();
+  }
+  return undefined;
+}
 
 export function assertSessionDepositAuthorizationTree(
   entry: xdr.SorobanAuthorizationEntry,
@@ -10,9 +23,8 @@ export function assertSessionDepositAuthorizationTree(
     const a = left.toXDR(); const b = right.toXDR();
     return a.length === b.length && a.every((value, index) => value === b[index]);
   };
-  const credentials = entry.credentials;
-  if (credentials.type !== "sorobanCredentialsAddress" ||
-      Address.fromScAddress(credentials.address.address).toString() !== expected.smartAccountId) fail();
+  const credentialAddress = extractAuthorizedCredentialAddress(entry.credentials);
+  if (credentialAddress !== expected.smartAccountId) fail();
   const root = entry.rootInvocation;
   if (root.function.type !== "sorobanAuthorizedFunctionTypeContractFn") fail();
   const rootFn = (root.function as xdr.SorobanAuthorizedFunctionContractFn).contractFn;

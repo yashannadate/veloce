@@ -15,6 +15,7 @@ import {
   BASE_SEPOLIA_CCTP_FINALITY_THRESHOLD,
   DEFAULT_TESTNET_VELOCE_ROUTER_ID,
 } from "./veloceRouter.ts";
+import { extractAuthorizedCredentialAddress } from "./authorizationValidation.ts";
 
 export const DEFAULT_SMART_ACCOUNT_WASM_HASH =
   "203e2970d9fed24fb5fca2e0aeebb3c1e4648b76dd6601567178e6474c9fec6f";
@@ -638,11 +639,10 @@ async function assertRouterBridgeAuthorizationTree(
     finality !== BASE_SEPOLIA_CCTP_FINALITY_THRESHOLD
   ) reject();
 
-  const credentials = authEntries[0].credentials;
-  if (
-    credentials.type !== "sorobanCredentialsAddress" ||
-    Address.fromScAddress(credentials.address.address).toString() !== user
-  ) reject();
+  const credentialAddress = extractAuthorizedCredentialAddress(
+    authEntries[0].credentials
+  );
+  if (credentialAddress !== user) reject();
 
   const transfer = root.subInvocations[0];
   const transferFunction = transfer.function;
@@ -767,6 +767,21 @@ export async function assertAllowedHostFunction(
  * unknown locally unless `RELAY_REQUIRE_KNOWN_SPONSOR_KEYS=1` is set; additionally,
  * `/api/veloce/relay` currently has no user-session authentication or IP/daily rate limiting.
  */
+export function extractFuncAuthSmartAccount(
+  body: RelayRequestBody
+): string | undefined {
+  try {
+    if (body.mode === "func") {
+      const { authEntries } = decodeFuncAndAuth(body.func, body.auth);
+      const credential = authEntries[0]?.credentials;
+      return credential ? extractAuthorizedCredentialAddress(credential) : undefined;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 export async function validateRelayPayloadScope(
   body: RelayRequestBody,
   rpc: RpcServer,

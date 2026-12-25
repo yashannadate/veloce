@@ -10,7 +10,7 @@ import {
   xdr,
 } from "@stellar/stellar-sdk";
 import { Api as RpcApi, type Server as RpcServer } from "@stellar/stellar-sdk/rpc";
-import type { SmartAccountKit } from "smart-account-kit";
+import type { ContextRule, SmartAccountKit } from "smart-account-kit";
 
 export const DEFAULT_TESTNET_VELOCE_ROUTER_ID =
   "CA4ZJ5XQMK3JXCOM2UNK6HTUHADHIZBAYTYJUDN4YA24V2KYRGOH33M3";
@@ -324,11 +324,13 @@ export function assertRouterBridgeAuthorizationEntry(
     throw new Error("Passkey authorization simulation returned an unexpected router call tree.");
   };
   const credentials = entry.credentials;
-  if (
-    credentials.type !== "sorobanCredentialsAddress" ||
-    Address.fromScAddress(credentials.address.address).toString() !==
-      params.smartAccountId
-  ) {
+  const credentialAddress =
+    credentials.type === "sorobanCredentialsAddress"
+      ? Address.fromScAddress(credentials.address.address).toString()
+      : credentials.type === "sorobanCredentialsAddressV2"
+        ? Address.fromScAddress(credentials.addressV2.address).toString()
+        : undefined;
+  if (credentialAddress !== params.smartAccountId) {
     fail();
   }
 
@@ -388,6 +390,107 @@ export function assertRouterBridgeAuthorizationEntry(
   }
 }
 
+function bytesToBase64Url(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function extractWebAuthnSignerCredentialId(
+  signer: ContextRule["signers"][number]
+): string | null {
+  if (signer.tag !== "External") {
+    return null;
+  }
+  const keyData = signer.values[1];
+  if (!(keyData instanceof Uint8Array) || keyData.length <= 65) {
+    return null;
+  }
+  return bytesToBase64Url(keyData.subarray(65));
+}
+
+function collectInvocationContractTargets(
+  invocation: xdr.SorobanAuthorizedInvocation,
+  out: string[] = []
+): string[] {
+  if (invocation.function.type === "sorobanAuthorizedFunctionTypeContractFn") {
+    out.push(
+      Address.fromScAddress(
+        invocation.function.contractFn.contractAddress
+      ).toString()
+    );
+  }
+  for (const sub of invocation.subInvocations ?? []) {
+    collectInvocationContractTargets(sub, out);
+  }
+  return out;
+}
+
+/**
+ * Resolves one smart-account `context_rule_id` per invocation in `entry.rootInvocation`
+ * (pre-order traversal) matching the connected owner passkey signer, defaulting to `0`
+ * (the wallet's `Default` owner passkey rule) when no rule-list override applies.
+ */
+export async function resolveOwnerContextRuleIdsForAuthEntry(
+  kit: SmartAccountKit,
+  entry: xdr.SorobanAuthorizationEntry
+): Promise<number[]> {
+  const targets = collectInvocationContractTargets(entry.rootInvocation);
+  if (targets.length === 0) {
+    return [0];
+  }
+
+  let rules: ContextRule[] = [];
+  if (typeof kit.rules?.list === "function") {
+    try {
+      rules = await kit.rules.list();
+    } catch {
+      rules = [];
+    }
+  }
+
+  const credentialId = kit.credentialId;
+  const passkeyRules = rules.filter((rule) =>
+    credentialId
+      ? rule.signers.some(
+          (signer) => extractWebAuthnSignerCredentialId(signer) === credentialId
+        )
+      : rule.signers.some(
+          (signer) => extractWebAuthnSignerCredentialId(signer) !== null
+        )
+  );
+  const candidateRules =
+    passkeyRules.length > 0
+      ? passkeyRules
+      : rules.filter((rule) => rule.signers.length > 0);
+
+  if (candidateRules.length === 0) {
+    return targets.map(() => 0);
+  }
+
+  const pickBest = (matches: ContextRule[]): number | undefined => {
+    if (matches.length === 0) return undefined;
+    const withoutPolicies = matches.find((rule) => rule.policies.length === 0);
+    return (withoutPolicies ?? matches[0]).id;
+  };
+
+  const defaultRuleId =
+    pickBest(
+      candidateRules.filter((rule) => rule.context_type.tag === "Default")
+    ) ?? 0;
+
+  return targets.map((targetContractId) => {
+    const specificMatches = candidateRules.filter(
+      (rule) =>
+        rule.context_type.tag === "CallContract" &&
+        rule.context_type.values[0] === targetContractId
+    );
+    return pickBest(specificMatches) ?? defaultRuleId;
+  });
+}
+
 export async function prepareAndAuthorizeRouterBridge(params: {
   kit: SmartAccountKit;
   smartAccountId: string;
@@ -438,10 +541,15 @@ export async function prepareAndAuthorizeRouterBridge(params: {
     recipientEvmAddress: prepared.recipientEvmAddress,
     maxCctpFeeStroops: prepared.maxCctpFeeStroops,
   });
+  const contextRuleIds = await resolveOwnerContextRuleIdsForAuthEntry(
+    params.kit,
+    authEntries[0]
+  );
   const latestLedger = await params.kit.rpc.getLatestLedger();
   const expirationLedger = latestLedger.sequence + 120;
   const authorization = await params.kit.signAuthEntry(authEntries[0], {
     expiration: expirationLedger,
+    contextRuleIds,
   });
   const latestAfterApproval = await params.kit.rpc.getLatestLedger();
   if (expirationLedger - latestAfterApproval.sequence < 15) {

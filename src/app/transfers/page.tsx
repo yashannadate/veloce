@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import NextLink from "next/link";
 import { motion } from "framer-motion";
 import { Badge } from "@astryxdesign/core/Badge";
@@ -18,7 +18,10 @@ import { VStack } from "@astryxdesign/core/VStack";
 import {
   ArrowRight,
   BadgeCheck,
+  Check,
   CheckCircle2,
+  ChevronDown,
+  Copy,
   CreditCard,
   Eye,
   EyeOff,
@@ -44,6 +47,7 @@ import {
 import {
   DEFAULT_DEMO_VAULT_ID,
   recordPublicSessionEvent,
+  shortAddress,
 } from "@/lib/orchestrator";
 import {
   SEP_ANCHOR_DIRECTORY,
@@ -74,6 +78,7 @@ export default function TransfersPage() {
     banner,
     routerBridgeAction,
     clearFailedBridgeIntentAction,
+    resetBridgeModeStateAction,
     isOwnerConnected,
     busyAction,
     openModal,
@@ -109,11 +114,13 @@ export default function TransfersPage() {
     null
   );
 
-  // Phase 3 Recipient Stealth Inbox & Local Key Discovery (strictly client-side keys)
+  // Phase 3 Private Stealth Inbox (strictly client-side keys, collapsed by default)
   const [inboxMetaAddress, setInboxMetaAddress] = useState("");
   const [inboxSpendPub, setInboxSpendPub] = useState("");
   const [inboxSpendPriv, setInboxSpendPriv] = useState("");
   const [inboxViewPriv, setInboxViewPriv] = useState("");
+  const [showInboxKeys, setShowInboxKeys] = useState(false);
+  const [copiedField, setCopiedField] = useState<string | null>(null);
   const [scanLoading, setScanLoading] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
   const [matchedPayments, setMatchedPayments] = useState<
@@ -123,7 +130,10 @@ export default function TransfersPage() {
     number | null
   >(null);
   const [recoveredKeys, setRecoveredKeys] = useState<
-    Record<string, { stealthPrivateKey: string; stealthAddress: string; revealed: boolean }>
+    Record<
+      string,
+      { stealthPrivateKey: string; stealthAddress: string; revealed: boolean }
+    >
   >({});
 
   // Anchor discovery
@@ -166,13 +176,14 @@ export default function TransfersPage() {
   useEffect(() => {
     if (!useFeeForwarder || !validQuoteAmount) return;
     let cancelled = false;
+    const controller = new AbortController();
 
     const timer = setTimeout(() => {
       setQuoteLoading(true);
       setQuoteError(null);
       void fetch(
         `/api/veloce/pay?amountUsdc=${encodeURIComponent(validQuoteAmount)}`,
-        { cache: "no-store" }
+        { cache: "no-store", signal: controller.signal }
       )
         .then(async (res) => {
           const json = (await res.json()) as {
@@ -182,32 +193,113 @@ export default function TransfersPage() {
           };
           if (cancelled) return;
           if (!res.ok || !json.success || !json.data) {
-            throw new Error(json.error || "Unable to fetch USDC fee quote.");
+            throw new Error("Unable to fetch USDC service fee quote.");
           }
           setFeeQuote(json.data);
         })
-        .catch((err) => {
-          if (cancelled) return;
+        .catch(() => {
+          if (cancelled || controller.signal.aborted) return;
           setFeeQuote(null);
           setQuoteError(
-            err instanceof Error ? err.message : "Quote request failed."
+            "Live USDC fee quote temporarily unavailable. You can switch to Direct Router to send right away."
           );
         })
         .finally(() => {
           if (!cancelled) setQuoteLoading(false);
         });
-    }, 180);
+    }, 60);
 
     return () => {
       cancelled = true;
+      controller.abort();
       clearTimeout(timer);
     };
   }, [useFeeForwarder, validQuoteAmount]);
+
+  const handleSelectBridgeMode = useCallback(
+    (nextUseFeeForwarder: boolean) => {
+      setUseFeeForwarder(nextUseFeeForwarder);
+      setFeeQuote(null);
+      setQuoteError(null);
+      setQuoteLoading(nextUseFeeForwarder && Boolean(validQuoteAmount));
+      resetBridgeModeStateAction();
+    },
+    [validQuoteAmount, resetBridgeModeStateAction]
+  );
+
+  const handleRouterAmountChange = useCallback(
+    (nextAmount: string) => {
+      setRouterAmount(nextAmount);
+      setFeeQuote(null);
+      setQuoteError(null);
+      const trimmed = nextAmount.trim();
+      const validNext = /^\d+(?:\.\d{1,6})?$/.test(trimmed) && Number(trimmed) > 0;
+      setQuoteLoading(useFeeForwarder && validNext);
+    },
+    [useFeeForwarder]
+  );
 
   const displayedQuote = validQuoteAmount ? feeQuote : null;
   const displayedQuoteError = !validQuoteAmount
     ? "Enter a valid positive USDC amount (up to 6 decimals)."
     : quoteError;
+
+  const runInboxScanWithKeys = useCallback(
+    async (spendPub: string, viewPriv: string) => {
+      if (!spendPub.trim() || !viewPriv.trim()) {
+        setScanError(
+          "Create a stealth address or enter your recipient keys first."
+        );
+        return;
+      }
+      setScanError(null);
+      setScanLoading(true);
+      try {
+        const res = await fetch(
+          "/api/veloce/session?action=stealth-announcements",
+          { cache: "no-store" }
+        );
+        const json = (await res.json()) as {
+          success?: boolean;
+          data?: { announcements?: StealthAnnouncementRecord[] };
+        };
+        if (!res.ok || !json.success || !json.data) {
+          throw new Error("Unable to check incoming private transfers.");
+        }
+        const list = json.data.announcements ?? [];
+        setTotalAnnouncementsCount(list.length);
+        const matches = scanStealthAnnouncements({
+          announcements: list,
+          spendPubKey: spendPub,
+          viewPrivKey: viewPriv,
+        });
+        setMatchedPayments(matches);
+      } catch {
+        setScanError(
+          "Could not check incoming transfers right now. Please try again."
+        );
+      } finally {
+        setScanLoading(false);
+      }
+    },
+    []
+  );
+
+  // Auto-scan when valid recipient keys are loaded or pasted
+  useEffect(() => {
+    const cleanSpend = inboxSpendPub.trim();
+    const cleanView = inboxViewPriv.trim();
+    if (
+      !/^(0x)?(02|03)[0-9a-fA-F]{64}$/.test(cleanSpend) ||
+      !/^(0x)?[0-9a-fA-F]{64}$/.test(cleanView)
+    ) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      void runInboxScanWithKeys(cleanSpend, cleanView);
+    }, 240);
+    return () => clearTimeout(timer);
+  }, [inboxSpendPub, inboxViewPriv, runInboxScanWithKeys]);
 
   const cctpPreview = useMemo(() => {
     try {
@@ -236,6 +328,18 @@ export default function TransfersPage() {
     }
   }, [sepAnchorId, targetAccount, sepAmount]);
 
+  function handleCopyValue(fieldKey: string, value: string) {
+    if (!value || typeof navigator === "undefined" || !navigator.clipboard) {
+      return;
+    }
+    void navigator.clipboard.writeText(value).then(() => {
+      setCopiedField(fieldKey);
+      setTimeout(() => {
+        setCopiedField((curr) => (curr === fieldKey ? null : curr));
+      }, 1500);
+    });
+  }
+
   function handleStealthMetaChange(nextValue: string) {
     setStealthMetaInput(nextValue);
     setStealthDeriveError(null);
@@ -246,21 +350,21 @@ export default function TransfersPage() {
     if (!isValidStealthMetaAddress(nextValue)) {
       setDerivedStealth(null);
       setStealthDeriveError(
-        "Use st:base:<spendPubHex>:<viewPubHex> format with valid compressed secp256k1 keys."
+        "Enter a valid Veloce stealth address (starts with st:base:)."
       );
       return;
     }
     try {
       setDerivedStealth(deriveStealthAddress(nextValue));
-    } catch (err) {
+    } catch {
       setDerivedStealth(null);
       setStealthDeriveError(
-        err instanceof Error ? err.message : "Could not derive stealth address."
+        "Could not generate a one-time Base Sepolia address from this input."
       );
     }
   }
 
-  function handleGenerateDemoRecipientMeta() {
+  function handleCreateDemoStealthAndFill() {
     const bundle = generateStealthKeyBundle();
     setInboxMetaAddress(bundle.metaAddress);
     setInboxSpendPub(bundle.spendPubKey);
@@ -274,6 +378,8 @@ export default function TransfersPage() {
     setStealthMetaInput(bundle.metaAddress);
     setStealthDeriveError(null);
     setDerivedStealth(deriveStealthAddress(bundle.metaAddress));
+
+    void runInboxScanWithKeys(bundle.spendPubKey, bundle.viewPrivKey);
   }
 
   async function handleInitiateOutboundBridge() {
@@ -300,45 +406,15 @@ export default function TransfersPage() {
 
     if (confirmedHash) {
       setLastBridgeBurnHash(confirmedHash);
-    }
-  }
-
-  async function handleScanStealthInbox() {
-    setScanError(null);
-    if (!inboxSpendPub.trim() || !inboxViewPriv.trim()) {
-      setScanError(
-        "Generate or paste your local Spend Public Key and View Private Key to scan announcements."
-      );
-      return;
-    }
-    setScanLoading(true);
-    try {
-      const res = await fetch(
-        "/api/veloce/session?action=stealth-announcements",
-        { cache: "no-store" }
-      );
-      const json = (await res.json()) as {
-        success?: boolean;
-        data?: { announcements?: StealthAnnouncementRecord[] };
-        error?: string;
-      };
-      if (!res.ok || !json.success || !json.data) {
-        throw new Error(json.error || "Unable to fetch stealth announcements.");
+      if (
+        recipientMode === "stealth" &&
+        inboxSpendPub.trim() &&
+        inboxViewPriv.trim()
+      ) {
+        setTimeout(() => {
+          void runInboxScanWithKeys(inboxSpendPub, inboxViewPriv);
+        }, 350);
       }
-      const list = json.data.announcements ?? [];
-      setTotalAnnouncementsCount(list.length);
-      const matches = scanStealthAnnouncements({
-        announcements: list,
-        spendPubKey: inboxSpendPub,
-        viewPrivKey: inboxViewPriv,
-      });
-      setMatchedPayments(matches);
-    } catch (err) {
-      setScanError(
-        err instanceof Error ? err.message : "Stealth announcement scan failed."
-      );
-    } finally {
-      setScanLoading(false);
     }
   }
 
@@ -355,9 +431,9 @@ export default function TransfersPage() {
         ...prev,
         [match.announcement.id]: { ...recovered, revealed: false },
       }));
-    } catch (err) {
+    } catch {
       setScanError(
-        err instanceof Error ? err.message : "Local stealth key derivation failed."
+        "Could not unlock the spending key. Make sure your keys match this transfer."
       );
     }
   }
@@ -383,12 +459,9 @@ export default function TransfersPage() {
       const json = (await res.json()) as {
         success?: boolean;
         data?: CctpAttestationResult;
-        error?: string;
       };
       if (!res.ok || !json.success || !json.data) {
-        throw new Error(
-          json.error || "Unable to query bridge attestation service"
-        );
+        throw new Error("Unable to check transfer status right now.");
       }
       setCctpAttestation(json.data);
       if (smartAccountId) {
@@ -410,10 +483,8 @@ export default function TransfersPage() {
           },
         });
       }
-    } catch (err) {
-      setCctpError(
-        err instanceof Error ? err.message : "Attestation lookup failed"
-      );
+    } catch {
+      setCctpError("Unable to check transfer status right now. Please try again.");
     } finally {
       setCctpLoading(false);
     }
@@ -456,7 +527,7 @@ export default function TransfersPage() {
           title: selected.name,
           detail: json.data.reachable
             ? "Verified live anchor availability."
-            : json.data.error || "Partner unreachable.",
+            : "Partner service is currently unreachable.",
         });
       }
     } finally {
@@ -500,9 +571,9 @@ export default function TransfersPage() {
                 level={1}
                 className="pb-2 text-3xl font-normal leading-[1.12] tracking-[-0.03em] text-[#111113] sm:text-4xl"
               >
-                Stellar-to-Base USDC{" "}
+                Send USDC Across Chains{" "}
                 <Text as="span" type="inherit" className="text-neutral-400">
-                  &amp; One-Time Stealth
+                  Privately
                 </Text>
               </Heading>
               <Text
@@ -510,7 +581,7 @@ export default function TransfersPage() {
                 as="p"
                 className="text-base leading-relaxed text-[#475569]"
               >
-                Send USDC across chains from zero-XLM passkey smart accounts to fresh one-time Base Sepolia addresses, inspect Circle attestations, and scan incoming stealth payments locally.
+                Send USDC from Stellar to fresh one-time Base Sepolia addresses using only your passkey—with zero XLM needed and incoming transfers checked locally.
               </Text>
             </VStack>
 
@@ -526,14 +597,14 @@ export default function TransfersPage() {
             </HStack>
           </HStack>
 
-          {/* Primary V3 Flow: Stellar to Base Sepolia + Stealth Inbox */}
+          {/* Primary Flow: Outbound Bridge + Private Stealth Inbox */}
           <Grid
             columns={{ minWidth: 340, max: 2 }}
             width="100%"
             gap={8}
             align="stretch"
           >
-            {/* Outbound Bridge Card */}
+            {/* Left Card: Send USDC (Stellar to Base Sepolia) */}
             <Card padding={6} elevation="none">
               <MotionVStack
                 initial={{ opacity: 0, y: 12 }}
@@ -542,7 +613,13 @@ export default function TransfersPage() {
                 gap={5}
                 width="100%"
               >
-                <HStack align="center" justify="between" wrap="wrap" gap={2} width="100%">
+                <HStack
+                  align="center"
+                  justify="between"
+                  wrap="wrap"
+                  gap={2}
+                  width="100%"
+                >
                   <HStack align="center" gap={3}>
                     <VStack
                       align="center"
@@ -559,7 +636,7 @@ export default function TransfersPage() {
                         Stellar to Base Sepolia
                       </Heading>
                       <Text size="sm" className="text-[#475569]">
-                        Zero-XLM passkey CCTP burn via VeloceRouter
+                        Passkey-authorized USDC transfer with zero user XLM
                       </Text>
                     </VStack>
                   </HStack>
@@ -570,7 +647,7 @@ export default function TransfersPage() {
                   />
                 </HStack>
 
-                {/* Step Progress Strip */}
+                {/* 4-Step Bridge Progress Strip */}
                 <Grid
                   columns={{ minWidth: 110, max: 4 }}
                   width="100%"
@@ -588,8 +665,8 @@ export default function TransfersPage() {
                       variant="muted"
                       className={
                         step.active
-                          ? "border-indigo-200 bg-[#F4F3F8]"
-                          : "border-[#E9E9EE] bg-white"
+                          ? "min-w-0 border-indigo-200 bg-[#F4F3F8]"
+                          : "min-w-0 border-[#E9E9EE] bg-white"
                       }
                     >
                       <HStack align="center" gap={1.5}>
@@ -612,35 +689,57 @@ export default function TransfersPage() {
                   ))}
                 </Grid>
 
-                {/* Recipient Mode Toggle */}
+                {/* Recipient Mode Toggle + Quick Demo Action */}
                 <VStack gap={2} width="100%">
-                  <HStack align="center" justify="between" wrap="wrap" gap={2} width="100%">
+                  <HStack
+                    align="center"
+                    justify="between"
+                    wrap="wrap"
+                    gap={2}
+                    width="100%"
+                  >
                     <Text size="xsm" weight="semibold" className="text-[#111113]">
-                      Base Sepolia Recipient Mode
+                      Recipient Address Type
                     </Text>
                     <Button
                       variant="secondary"
                       size="sm"
-                      label="Generate Demo Recipient Meta-Address"
+                      label="Use My Demo Stealth Address"
                       icon={<Sparkles className="h-3.5 w-3.5 text-[#5E5CE6]" />}
-                      onClick={handleGenerateDemoRecipientMeta}
+                      onClick={handleCreateDemoStealthAndFill}
                     />
                   </HStack>
                   <Grid columns={{ minWidth: 160, max: 2 }} width="100%" gap={2}>
-                    <Button
-                      variant={recipientMode === "stealth" ? "primary" : "secondary"}
-                      size="sm"
-                      label="Stealth Meta-Address (st:base:...)"
-                      onClick={() => setRecipientMode("stealth")}
-                      width="100%"
-                    />
-                    <Button
-                      variant={recipientMode === "direct" ? "primary" : "secondary"}
-                      size="sm"
-                      label="Direct 0x... Address"
-                      onClick={() => setRecipientMode("direct")}
-                      width="100%"
-                    />
+                    <VStack
+                      className={
+                        recipientMode === "stealth"
+                          ? "veloce-indigo veloce-btn-wrap"
+                          : "veloce-btn-wrap"
+                      }
+                    >
+                      <Button
+                        variant={recipientMode === "stealth" ? "primary" : "secondary"}
+                        size="sm"
+                        label="Private Stealth Address"
+                        onClick={() => setRecipientMode("stealth")}
+                        width="100%"
+                      />
+                    </VStack>
+                    <VStack
+                      className={
+                        recipientMode === "direct"
+                          ? "veloce-indigo veloce-btn-wrap"
+                          : "veloce-btn-wrap"
+                      }
+                    >
+                      <Button
+                        variant={recipientMode === "direct" ? "primary" : "secondary"}
+                        size="sm"
+                        label="Standard 0x Address"
+                        onClick={() => setRecipientMode("direct")}
+                        width="100%"
+                      />
+                    </VStack>
                   </Grid>
                 </VStack>
 
@@ -649,7 +748,7 @@ export default function TransfersPage() {
                   <TextInput
                     label="Amount (USDC)"
                     value={routerAmount}
-                    onChange={setRouterAmount}
+                    onChange={handleRouterAmountChange}
                     inputMode="decimal"
                     width="100%"
                   />
@@ -665,10 +764,10 @@ export default function TransfersPage() {
                 {recipientMode === "stealth" ? (
                   <VStack gap={2} width="100%">
                     <TextInput
-                      label="Recipient Stealth Meta-Address (st:base:...)"
+                      label="Recipient Stealth Address (st:base:...)"
                       value={stealthMetaInput}
                       onChange={handleStealthMetaChange}
-                      placeholder="st:base:02...:03..."
+                      placeholder="Paste st:base:... or click Use My Demo Stealth Address"
                       inputMode="text"
                       width="100%"
                     />
@@ -681,19 +780,51 @@ export default function TransfersPage() {
                         variant="muted"
                         className="border-indigo-100 bg-[#F4F3F8]"
                       >
-                        <VStack gap={1}>
-                          <HStack align="center" justify="between" wrap="wrap" gap={2}>
-                            <Text size="xsm" weight="semibold" className="text-[#111113]">
-                              Derived One-Time Base Sepolia Address
+                        <VStack gap={1.5}>
+                          <HStack
+                            align="center"
+                            justify="between"
+                            wrap="wrap"
+                            gap={2}
+                          >
+                            <Text
+                              size="xsm"
+                              weight="semibold"
+                              className="text-[#111113]"
+                            >
+                              One-Time Base Sepolia Address Ready
                             </Text>
-                            <Badge variant="neutral" label={`Tag ${derivedStealth.viewTag}`} />
+                            <Badge
+                              variant="neutral"
+                              label={`Tag ${derivedStealth.viewTag}`}
+                            />
                           </HStack>
-                          <Text size="xsm" className="break-all font-mono text-[#111113] tabular-nums">
-                            {derivedStealth.stealthAddress}
-                          </Text>
-                          <Text size="xsm" className="break-all font-mono text-[#475569]">
-                            Ephemeral: {derivedStealth.ephemeralPubKey.slice(0, 18)}…
-                          </Text>
+                          <HStack align="center" justify="between" gap={2}>
+                            <Text
+                              size="xsm"
+                              className="min-w-0 break-all font-mono text-[#111113] tabular-nums"
+                            >
+                              {derivedStealth.stealthAddress}
+                            </Text>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              label=""
+                              icon={
+                                copiedField === "derived-addr" ? (
+                                  <Check className="h-3.5 w-3.5 text-emerald-700" />
+                                ) : (
+                                  <Copy className="h-3.5 w-3.5 text-[#475569]" />
+                                )
+                              }
+                              onClick={() =>
+                                handleCopyValue(
+                                  "derived-addr",
+                                  derivedStealth.stealthAddress
+                                )
+                              }
+                            />
+                          </HStack>
                         </VStack>
                       </Card>
                     )}
@@ -713,31 +844,48 @@ export default function TransfersPage() {
                 <Card
                   padding={4}
                   variant="muted"
-                  className="border-indigo-100/80 bg-[#F4F3F8]"
+                  className="border-[#E9E9EE] bg-[#F8F9FA]"
                 >
                   <VStack gap={3} width="100%">
-                    <HStack align="center" justify="between" wrap="wrap" gap={2} width="100%">
-                      <VStack gap={0.5}>
-                        <Text size="sm" weight="semibold" className="text-[#111113]">
+                    <HStack
+                      align="center"
+                      justify="between"
+                      wrap="wrap"
+                      gap={2}
+                      width="100%"
+                    >
+                      <VStack gap={0.5} className="min-w-0 flex-1">
+                        <Text
+                          size="sm"
+                          weight="semibold"
+                          className="text-[#111113]"
+                        >
                           Pay Network Gas in USDC (FeeForwarder)
                         </Text>
                         <Text size="xsm" className="text-[#475569]">
-                          Application-level USDC service fee paid to collector while the relayer sponsors Stellar XLM network fees.
+                          Application-level USDC service fee while the relayer sponsors Stellar XLM fees.
                         </Text>
                       </VStack>
-                      <Button
-                        variant={useFeeForwarder ? "primary" : "secondary"}
-                        size="sm"
-                        label={useFeeForwarder ? "USDC Fee Active" : "Direct Router"}
-                        onClick={() => setUseFeeForwarder((prev) => !prev)}
-                      />
+                      <VStack className={useFeeForwarder ? "veloce-indigo" : ""}>
+                        <Button
+                          variant={useFeeForwarder ? "primary" : "secondary"}
+                          size="sm"
+                          label={
+                            useFeeForwarder ? "USDC Fee Active" : "Direct Router"
+                          }
+                          onClick={() => handleSelectBridgeMode(!useFeeForwarder)}
+                        />
+                      </VStack>
                     </HStack>
 
                     {useFeeForwarder && (
-                      <VStack gap={1.5} className="border-t border-indigo-100 pt-3">
+                      <VStack
+                        gap={2}
+                        className="border-t border-[#E9E9EE] pt-3"
+                      >
                         {quoteLoading && validQuoteAmount && (
                           <Text size="xsm" className="text-[#475569]">
-                            Computing signed USDC service quote…
+                            Calculating USDC fee quote…
                           </Text>
                         )}
                         {displayedQuoteError && (
@@ -746,46 +894,99 @@ export default function TransfersPage() {
                           </Text>
                         )}
                         {displayedQuote && (
-                          <Grid columns={{ minWidth: 120, max: 2 }} width="100%" gap={2}>
+                          <Grid
+                            columns={{ minWidth: 120, max: 2 }}
+                            width="100%"
+                            gap={2}
+                          >
                             <VStack gap={0.5}>
                               <Text size="xsm" color="secondary">
                                 Bridge Amount
                               </Text>
-                              <Text size="sm" weight="semibold" className="tabular-nums text-[#111113]">
-                                ${formatStroopsDecimal(BigInt(displayedQuote.bridgeAmountStroops), 2)} USDC
+                              <Text
+                                size="sm"
+                                weight="semibold"
+                                className="tabular-nums text-[#111113]"
+                              >
+                                $
+                                {formatStroopsDecimal(
+                                  BigInt(displayedQuote.bridgeAmountStroops),
+                                  2
+                                )}{" "}
+                                USDC
                               </Text>
                             </VStack>
                             <VStack gap={0.5}>
                               <Text size="xsm" color="secondary">
                                 Relayer Service Fee (USDC)
                               </Text>
-                              <Text size="sm" weight="semibold" className="tabular-nums text-[#5E5CE6]">
-                                ${formatStroopsDecimal(BigInt(displayedQuote.feeStroops), 2)} USDC
+                              <Text
+                                size="sm"
+                                weight="semibold"
+                                className="tabular-nums text-[#5E5CE6]"
+                              >
+                                $
+                                {formatStroopsDecimal(
+                                  BigInt(displayedQuote.feeStroops),
+                                  2
+                                )}{" "}
+                                USDC
                               </Text>
                             </VStack>
                             <VStack gap={0.5}>
                               <Text size="xsm" color="secondary">
                                 Total USDC Debited
                               </Text>
-                              <Text size="sm" weight="semibold" className="tabular-nums text-[#111113]">
-                                ${formatStroopsDecimal(BigInt(displayedQuote.totalUsdcStroops), 2)} USDC
+                              <Text
+                                size="sm"
+                                weight="semibold"
+                                className="tabular-nums text-[#111113]"
+                              >
+                                $
+                                {formatStroopsDecimal(
+                                  BigInt(displayedQuote.totalUsdcStroops),
+                                  2
+                                )}{" "}
+                                USDC
                               </Text>
                             </VStack>
                             <VStack gap={0.5}>
                               <Text size="xsm" color="secondary">
                                 User XLM Gas Required
                               </Text>
-                              <Text size="sm" weight="semibold" className="tabular-nums text-emerald-700">
+                              <Text
+                                size="sm"
+                                weight="semibold"
+                                className="tabular-nums text-emerald-700"
+                              >
                                 $0.00 User XLM
                               </Text>
                             </VStack>
                           </Grid>
                         )}
-                        {displayedQuote && displayedQuote.feeForwarderConfigured === false && (
-                          <Text size="xsm" className="text-[#475569]">
-                            Quote verified cleanly. Live on-chain FeeForwarder execution requires deploying FeeForwarder and setting NEXT_PUBLIC_FEE_FORWARDER_CONTRACT_ID; switch to Direct Router above to submit via the already-deployed VeloceRouter.
-                          </Text>
-                        )}
+                        {displayedQuote &&
+                          displayedQuote.feeForwarderConfigured === false && (
+                            <HStack
+                              align="center"
+                              justify="between"
+                              wrap="wrap"
+                              gap={2}
+                              className="rounded-xl border border-[#E9E9EE] bg-white p-3"
+                            >
+                              <Text
+                                size="xsm"
+                                className="min-w-0 flex-1 text-[#475569]"
+                              >
+                                Quote preview active. Fee-forwarding settles once enabled on this network; use Direct Router to send immediately via VeloceRouter.
+                              </Text>
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                label="Use Direct Router"
+                                onClick={() => handleSelectBridgeMode(false)}
+                              />
+                            </HStack>
+                          )}
                       </VStack>
                     )}
                   </VStack>
@@ -794,16 +995,16 @@ export default function TransfersPage() {
                 {isOwnerConnected ? (
                   <Button
                     variant="primary"
-                    label={
-                      useFeeForwarder
-                        ? "Authorize USDC-Fee Bridge"
-                        : "Authorize and Initiate Bridge"
-                    }
+                    label="Send USDC"
                     isLoading={busyAction === "routerBridge"}
                     isDisabled={
-                      recipientMode === "stealth"
+                      (recipientMode === "stealth"
                         ? !derivedStealth
-                        : !routerRecipient.trim()
+                        : !routerRecipient.trim()) ||
+                      (useFeeForwarder &&
+                        (quoteLoading ||
+                          !displayedQuote ||
+                          displayedQuote.feeForwarderConfigured === false))
                     }
                     onClick={() => void handleInitiateOutboundBridge()}
                     width="100%"
@@ -817,7 +1018,9 @@ export default function TransfersPage() {
                   />
                 )}
 
-                {banner?.title === "CCTP Bridge Failed" && (
+                {(banner?.title === "CCTP Bridge Failed" ||
+                  banner?.title === "Bridge Preparation Failed" ||
+                  banner?.title === "Bridge Outcome Unknown") && (
                   <Button
                     variant="secondary"
                     label="Clear Failed Bridge Intent"
@@ -829,14 +1032,14 @@ export default function TransfersPage() {
                 {lastBridgeBurnHash && (
                   <Banner
                     status="success"
-                    title="Stellar Burn Submitted"
-                    description={`Burn tx: ${lastBridgeBurnHash}. Track Circle attestation below before Base Sepolia claim.`}
+                    title="USDC Transfer Sent from Stellar"
+                    description={`Receipt ${shortAddress(lastBridgeBurnHash, 6, 6)}. Check Circle attestation below before Base Sepolia claim.`}
                   />
                 )}
               </MotionVStack>
             </Card>
 
-            {/* Recipient Stealth Inbox & Local Key Discovery Card */}
+            {/* Right Card: Private Stealth Inbox */}
             <Card padding={6} elevation="none">
               <MotionVStack
                 initial={{ opacity: 0, y: 12 }}
@@ -845,12 +1048,18 @@ export default function TransfersPage() {
                 gap={5}
                 width="100%"
               >
-                <HStack align="center" justify="between" wrap="wrap" gap={2} width="100%">
+                <HStack
+                  align="center"
+                  justify="between"
+                  wrap="wrap"
+                  gap={2}
+                  width="100%"
+                >
                   <HStack align="center" gap={3}>
                     <VStack
                       align="center"
                       justify="center"
-                      className="h-11 w-11 rounded-xl border border-[#E9E9EE] bg-[#F7F7FA] text-[#111113]"
+                      className="h-11 w-11 rounded-xl border border-[#E9E9EE] bg-[#F8F9FA] text-[#111113]"
                     >
                       <Radar className="h-5 w-5 text-[#5E5CE6]" />
                     </VStack>
@@ -859,101 +1068,261 @@ export default function TransfersPage() {
                         level={2}
                         className="pb-1 text-lg font-medium tracking-[-0.02em] text-[#111113]"
                       >
-                        Stealth Inbox{" "}
-                        <Text as="span" type="inherit" className="text-neutral-400">
-                          &amp; Local Key Discovery
+                        Private Stealth{" "}
+                        <Text
+                          as="span"
+                          type="inherit"
+                          className="text-neutral-400"
+                        >
+                          Inbox
                         </Text>
                       </Heading>
                       <Text size="sm" className="text-[#475569]">
-                        Scan public announcements &amp; recover one-time EVM keys on-device
+                        Receive Base Sepolia USDC to one-time private addresses.
                       </Text>
                     </VStack>
                   </HStack>
                   <Button
                     variant="secondary"
                     size="sm"
-                    label="Generate Recipient Keys"
+                    label="Create Stealth Address"
                     icon={<KeyRound className="h-3.5 w-3.5" />}
-                    onClick={handleGenerateDemoRecipientMeta}
+                    onClick={handleCreateDemoStealthAndFill}
                   />
                 </HStack>
 
-                {inboxMetaAddress && (
+                {inboxMetaAddress ? (
                   <Card
                     padding={3}
                     variant="muted"
                     className="border-indigo-100 bg-[#F4F3F8]"
                   >
-                    <VStack gap={1}>
-                      <Text size="xsm" weight="semibold" className="text-[#111113]">
-                        Active Recipient Meta-Address (Safe to Share)
-                      </Text>
-                      <Text size="xsm" className="break-all font-mono text-[#475569]">
+                    <VStack gap={1.5}>
+                      <HStack
+                        align="center"
+                        justify="between"
+                        wrap="wrap"
+                        gap={2}
+                      >
+                        <Text
+                          size="xsm"
+                          weight="semibold"
+                          className="text-[#111113]"
+                        >
+                          Your Shareable Stealth Address
+                        </Text>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          label={copiedField === "meta" ? "Copied" : "Copy"}
+                          icon={
+                            copiedField === "meta" ? (
+                              <Check className="h-3.5 w-3.5 text-emerald-700" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5 text-[#475569]" />
+                            )
+                          }
+                          onClick={() =>
+                            handleCopyValue("meta", inboxMetaAddress)
+                          }
+                        />
+                      </HStack>
+                      <Text
+                        size="xsm"
+                        className="break-all font-mono text-[#475569]"
+                      >
                         {inboxMetaAddress}
                       </Text>
                     </VStack>
                   </Card>
+                ) : (
+                  <Card
+                    padding={4}
+                    variant="muted"
+                    className="border-[#E9E9EE] bg-[#F8F9FA]"
+                  >
+                    <Text size="xsm" className="text-[#475569]">
+                      Click{" "}
+                      <Text weight="semibold" className="text-[#111113]">
+                        Create Stealth Address
+                      </Text>{" "}
+                      to generate local receiving keys in your browser and automatically check for incoming private transfers.
+                    </Text>
+                  </Card>
                 )}
 
-                <Grid columns={{ minWidth: 160, max: 3 }} width="100%" gap={3}>
-                  <TextInput
-                    label="Spend Public Key (0x...)"
-                    value={inboxSpendPub}
-                    onChange={setInboxSpendPub}
-                    placeholder="0x02..."
-                    inputMode="text"
-                    width="100%"
-                  />
-                  <TextInput
-                    label="View Private Key (Local Only)"
-                    value={inboxViewPriv}
-                    onChange={setInboxViewPriv}
-                    placeholder="0x..."
-                    inputMode="text"
-                    width="100%"
-                  />
-                  <TextInput
-                    label="Spend Private Key (Local Only)"
-                    value={inboxSpendPriv}
-                    onChange={setInboxSpendPriv}
-                    placeholder="0x..."
-                    inputMode="text"
-                    width="100%"
-                  />
-                </Grid>
+                {/* Collapsible Advanced Recipient Keys */}
+                <VStack
+                  width="100%"
+                  className="overflow-hidden rounded-xl border border-[#E9E9EE] bg-[#F8F9FA]"
+                >
+                  <button
+                    type="button"
+                    suppressHydrationWarning
+                    aria-expanded={showInboxKeys}
+                    onClick={() => setShowInboxKeys((prev) => !prev)}
+                    className="flex w-full items-center justify-between px-4 py-3 text-left transition hover:bg-white/70"
+                  >
+                    <HStack align="center" gap={2}>
+                      <KeyRound className="h-4 w-4 text-[#5E5CE6]" />
+                      <Text size="sm" weight="medium" className="text-[#111113]">
+                        {showInboxKeys ? "Hide Keys" : "Show Keys"}
+                      </Text>
+                      {inboxSpendPub && (
+                        <Badge variant="neutral" label="Keys Ready On-Device" />
+                      )}
+                    </HStack>
+                    <ChevronDown
+                      className={`h-4 w-4 text-[#475569] transition-transform ${
+                        showInboxKeys ? "rotate-180" : ""
+                      }`}
+                    />
+                  </button>
+
+                  {showInboxKeys && (
+                    <VStack
+                      gap={3}
+                      padding={4}
+                      className="border-t border-[#E9E9EE] bg-white"
+                    >
+                      <HStack align="end" gap={2} width="100%">
+                        <VStack className="min-w-0 flex-1">
+                          <TextInput
+                            label="Spend Public Key"
+                            value={inboxSpendPub}
+                            onChange={setInboxSpendPub}
+                            placeholder="0x02..."
+                            inputMode="text"
+                            width="100%"
+                          />
+                        </VStack>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          label=""
+                          icon={
+                            copiedField === "spend-pub" ? (
+                              <Check className="h-3.5 w-3.5 text-emerald-700" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" />
+                            )
+                          }
+                          onClick={() =>
+                            handleCopyValue("spend-pub", inboxSpendPub)
+                          }
+                        />
+                      </HStack>
+
+                      <HStack align="end" gap={2} width="100%">
+                        <VStack className="min-w-0 flex-1">
+                          <TextInput
+                            label="View Private Key (Local Only)"
+                            value={inboxViewPriv}
+                            onChange={setInboxViewPriv}
+                            placeholder="0x..."
+                            inputMode="text"
+                            width="100%"
+                          />
+                        </VStack>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          label=""
+                          icon={
+                            copiedField === "view-priv" ? (
+                              <Check className="h-3.5 w-3.5 text-emerald-700" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" />
+                            )
+                          }
+                          onClick={() =>
+                            handleCopyValue("view-priv", inboxViewPriv)
+                          }
+                        />
+                      </HStack>
+
+                      <HStack align="end" gap={2} width="100%">
+                        <VStack className="min-w-0 flex-1">
+                          <TextInput
+                            label="Spend Private Key (Local Only)"
+                            value={inboxSpendPriv}
+                            onChange={setInboxSpendPriv}
+                            placeholder="0x..."
+                            inputMode="text"
+                            width="100%"
+                          />
+                        </VStack>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          label=""
+                          icon={
+                            copiedField === "spend-priv" ? (
+                              <Check className="h-3.5 w-3.5 text-emerald-700" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" />
+                            )
+                          }
+                          onClick={() =>
+                            handleCopyValue("spend-priv", inboxSpendPriv)
+                          }
+                        />
+                      </HStack>
+                    </VStack>
+                  )}
+                </VStack>
 
                 <Button
                   variant="primary"
-                  label="Scan Announcements"
+                  label="Check for Transfers"
                   icon={<Radar className="h-4 w-4" />}
                   isLoading={scanLoading}
-                  onClick={() => void handleScanStealthInbox()}
+                  onClick={() =>
+                    void runInboxScanWithKeys(inboxSpendPub, inboxViewPriv)
+                  }
                   width="100%"
                 />
 
                 {scanError && <Banner status="warning" title={scanError} />}
 
                 {totalAnnouncementsCount !== null && (
-                  <Card padding={4} variant="muted">
+                  <Card padding={4} variant="muted" className="bg-[#F8F9FA]">
                     <VStack gap={3} width="100%">
-                      <HStack align="center" justify="between" wrap="wrap" gap={2} width="100%">
-                        <Text size="sm" weight="semibold" className="text-[#111113]">
-                          Scan Summary
+                      <HStack
+                        align="center"
+                        justify="between"
+                        wrap="wrap"
+                        gap={2}
+                        width="100%"
+                      >
+                        <Text
+                          size="sm"
+                          weight="semibold"
+                          className="text-[#111113]"
+                        >
+                          Incoming Private Transfers
                         </Text>
                         <Badge
-                          variant={matchedPayments.length > 0 ? "success" : "neutral"}
-                          label={`${matchedPayments.length} matched / ${totalAnnouncementsCount} total`}
+                          variant={
+                            matchedPayments.length > 0 ? "success" : "neutral"
+                          }
+                          label={`${matchedPayments.length} found (${totalAnnouncementsCount} checked)`}
                         />
                       </HStack>
 
                       {matchedPayments.length === 0 ? (
                         <Text size="xsm" className="text-[#475569]">
-                          No announcements matched your viewing key and 1-byte view tag yet. Send a stealth transfer on the left first, then scan again.
+                          No incoming stealth transfers matched yet. Send a transfer using{" "}
+                          <Text weight="semibold" className="text-[#111113]">
+                            Use My Demo Stealth Address
+                          </Text>{" "}
+                          and it will appear here automatically.
                         </Text>
                       ) : (
                         <VStack gap={3} width="100%">
                           {matchedPayments.map((match) => {
-                            const recovered = recoveredKeys[match.announcement.id];
+                            const recovered =
+                              recoveredKeys[match.announcement.id];
                             return (
                               <Card
                                 key={match.announcement.id}
@@ -961,8 +1330,17 @@ export default function TransfersPage() {
                                 className="border border-indigo-100 bg-white"
                               >
                                 <VStack gap={2} width="100%">
-                                  <HStack align="center" justify="between" wrap="wrap" gap={2}>
-                                    <Text size="sm" weight="semibold" className="tabular-nums text-[#111113]">
+                                  <HStack
+                                    align="center"
+                                    justify="between"
+                                    wrap="wrap"
+                                    gap={2}
+                                  >
+                                    <Text
+                                      size="sm"
+                                      weight="semibold"
+                                      className="tabular-nums text-[#111113]"
+                                    >
                                       {match.announcement.amountUsdc} USDC
                                     </Text>
                                     <Badge
@@ -970,53 +1348,133 @@ export default function TransfersPage() {
                                       label={`Tag ${match.announcement.viewTag}`}
                                     />
                                   </HStack>
-                                  <Text size="xsm" className="break-all font-mono text-[#111113]">
-                                    One-Time Base Address: {match.stealthAddress}
-                                  </Text>
-                                  <Text size="xsm" className="break-all font-mono text-[#475569]">
-                                    Burn Tx: {match.announcement.burnTxHash}
-                                  </Text>
+                                  <HStack align="center" justify="between" gap={2}>
+                                    <Text
+                                      size="xsm"
+                                      className="min-w-0 break-all font-mono text-[#111113]"
+                                    >
+                                      One-Time Address: {match.stealthAddress}
+                                    </Text>
+                                    <Button
+                                      variant="ghost"
+                                      size="sm"
+                                      label=""
+                                      icon={
+                                        copiedField ===
+                                        `match-${match.announcement.id}` ? (
+                                          <Check className="h-3.5 w-3.5 text-emerald-700" />
+                                        ) : (
+                                          <Copy className="h-3.5 w-3.5 text-[#475569]" />
+                                        )
+                                      }
+                                      onClick={() =>
+                                        handleCopyValue(
+                                          `match-${match.announcement.id}`,
+                                          match.stealthAddress
+                                        )
+                                      }
+                                    />
+                                  </HStack>
+                                  {showInboxKeys && (
+                                    <Text
+                                      size="xsm"
+                                      className="break-all font-mono text-[#475569]"
+                                    >
+                                      Receipt: {shortAddress(match.announcement.burnTxHash, 8, 6)} · Ephemeral: {shortAddress(match.announcement.ephemeralPubKey, 8, 6)}
+                                    </Text>
+                                  )}
                                   {!recovered ? (
                                     <Button
                                       variant="secondary"
                                       size="sm"
-                                      label="Derive Spending Key Locally"
+                                      label="Unlock Base Sepolia Key"
                                       isDisabled={!inboxSpendPriv.trim()}
-                                      onClick={() => handleRecoverStealthKeyLocally(match)}
+                                      onClick={() =>
+                                        handleRecoverStealthKeyLocally(match)
+                                      }
                                       width="100%"
                                     />
                                   ) : (
-                                    <VStack gap={1.5} className="rounded-xl bg-[#F4F3F8] p-2.5">
-                                      <HStack align="center" justify="between" gap={2}>
-                                        <Text size="xsm" weight="semibold" className="text-[#111113]">
-                                          Local One-Time EVM Spending Key
+                                    <VStack
+                                      gap={1.5}
+                                      className="rounded-xl bg-[#F4F3F8] p-2.5"
+                                    >
+                                      <HStack
+                                        align="center"
+                                        justify="between"
+                                        wrap="wrap"
+                                        gap={2}
+                                      >
+                                        <Text
+                                          size="xsm"
+                                          weight="semibold"
+                                          className="text-[#111113]"
+                                        >
+                                          Unlocked Base Sepolia Key
                                         </Text>
-                                        <Button
-                                          variant="secondary"
-                                          size="sm"
-                                          label={recovered.revealed ? "Hide Key" : "Reveal Key"}
-                                          icon={
-                                            recovered.revealed ? (
-                                              <EyeOff className="h-3.5 w-3.5" />
-                                            ) : (
-                                              <Eye className="h-3.5 w-3.5" />
-                                            )
-                                          }
-                                          onClick={() =>
-                                            setRecoveredKeys((prev) => ({
-                                              ...prev,
-                                              [match.announcement.id]: {
-                                                ...prev[match.announcement.id],
-                                                revealed: !prev[match.announcement.id].revealed,
-                                              },
-                                            }))
-                                          }
-                                        />
+                                        <HStack align="center" gap={1}>
+                                          <Button
+                                            variant="secondary"
+                                            size="sm"
+                                            label={
+                                              recovered.revealed
+                                                ? "Hide"
+                                                : "Reveal"
+                                            }
+                                            icon={
+                                              recovered.revealed ? (
+                                                <EyeOff className="h-3.5 w-3.5" />
+                                              ) : (
+                                                <Eye className="h-3.5 w-3.5" />
+                                              )
+                                            }
+                                            onClick={() =>
+                                              setRecoveredKeys((prev) => ({
+                                                ...prev,
+                                                [match.announcement.id]: {
+                                                  ...prev[
+                                                    match.announcement.id
+                                                  ],
+                                                  revealed:
+                                                    !prev[match.announcement.id]
+                                                      .revealed,
+                                                },
+                                              }))
+                                            }
+                                          />
+                                          <Button
+                                            variant="secondary"
+                                            size="sm"
+                                            label={
+                                              copiedField ===
+                                              `pk-${match.announcement.id}`
+                                                ? "Copied"
+                                                : "Copy"
+                                            }
+                                            icon={
+                                              copiedField ===
+                                              `pk-${match.announcement.id}` ? (
+                                                <Check className="h-3.5 w-3.5 text-emerald-700" />
+                                              ) : (
+                                                <Copy className="h-3.5 w-3.5" />
+                                              )
+                                            }
+                                            onClick={() =>
+                                              handleCopyValue(
+                                                `pk-${match.announcement.id}`,
+                                                recovered.stealthPrivateKey
+                                              )
+                                            }
+                                          />
+                                        </HStack>
                                       </HStack>
-                                      <Text size="xsm" className="break-all font-mono text-[#111113]">
+                                      <Text
+                                        size="xsm"
+                                        className="break-all font-mono text-[#111113]"
+                                      >
                                         {recovered.revealed
                                           ? recovered.stealthPrivateKey
-                                          : "0x•••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••• (derived strictly on-device)"}
+                                          : "•••••••••••••••••••••••••••••••• (ready on-device)"}
                                       </Text>
                                     </VStack>
                                   )}
@@ -1030,9 +1488,9 @@ export default function TransfersPage() {
                   </Card>
                 )}
 
-                <Card padding={4} variant="muted">
+                <Card padding={4} variant="muted" className="bg-[#F8F9FA]">
                   <Text size="xsm" className="leading-relaxed text-[#475569]">
-                    Privacy boundary: Stealth derivation hides the recipient&apos;s main Base Sepolia wallet behind a fresh one-time address, and viewing/spending keys never leave your browser. The Stellar sender account, USDC amount, and transaction timing remain public on-chain.
+                    Privacy boundary: Stealth payments keep the recipient&apos;s main Base Sepolia wallet unlinkable by using one-time addresses, and private keys stay in your browser. The Stellar sender address, USDC amount, and transaction time remain public on-chain.
                   </Text>
                 </Card>
               </MotionVStack>
@@ -1113,7 +1571,9 @@ export default function TransfersPage() {
                   {cctpAttestation && (
                     <Banner
                       status={
-                        cctpAttestation.status === "complete" ? "success" : "info"
+                        cctpAttestation.status === "complete"
+                          ? "success"
+                          : "info"
                       }
                       title={
                         cctpAttestation.status === "complete"
@@ -1155,7 +1615,7 @@ export default function TransfersPage() {
                     <VStack
                       align="center"
                       justify="center"
-                      className="h-11 w-11 rounded-xl border border-[#E9E9EE] bg-[#F7F7FA] text-[#060615]"
+                      className="h-11 w-11 rounded-xl border border-[#E9E9EE] bg-[#F8F9FA] text-[#060615]"
                     >
                       <CreditCard className="h-5 w-5" />
                     </VStack>
@@ -1209,7 +1669,9 @@ export default function TransfersPage() {
                         </Text>
                         <Badge
                           variant={sepToml.reachable ? "success" : "warning"}
-                          label={sepToml.reachable ? "Partner Live" : "Unavailable"}
+                          label={
+                            sepToml.reachable ? "Partner Live" : "Unavailable"
+                          }
                         />
                       </HStack>
                     </Card>

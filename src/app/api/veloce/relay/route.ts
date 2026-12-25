@@ -7,7 +7,6 @@ import {
 import {
   Account,
   FeeBumpTransaction,
-  Address,
   Keypair,
   Networks,
   Operation,
@@ -25,6 +24,7 @@ import {
   type RelayRequestBody,
   decodeFuncAndAuth,
   decodeTransactionXdr,
+  extractFuncAuthSmartAccount,
   parseRelayBody,
   validateRelayPayloadScope,
 } from "@/lib/relaySecurity";
@@ -71,15 +71,7 @@ async function reserveDailySpend(amount: bigint): Promise<() => Promise<void>> {
 }
 
 function getPayloadSmartAccount(body: RelayRequestBody): string | undefined {
-  try {
-    if (body.mode === "func") {
-      const { authEntries } = decodeFuncAndAuth(body.func, body.auth);
-      const credential = authEntries[0]?.credentials;
-      return credential?.type === "sorobanCredentialsAddress"
-        ? Address.fromScAddress(credential.address.address).toString() : undefined;
-    }
-  } catch { return undefined; }
-  return undefined;
+  return extractFuncAuthSmartAccount(body);
 }
 
 function getHostFunctionHash(body: RelayRequestBody): string | undefined {

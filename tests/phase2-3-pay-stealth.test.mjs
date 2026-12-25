@@ -21,9 +21,11 @@ import {
 import {
   DEFAULT_TESTNET_FEE_COLLECTOR,
   DEFAULT_TESTNET_FEE_FORWARDER_ID,
+  assertFeeForwarderAuthorizationEntry,
   buildFeeForwarderBridgeHostFunction,
   calculateUsdcServiceFeeStroops,
   createSignedFeeQuote,
+  prepareAndAuthorizeFeeForwarderBridge,
   verifySignedFeeQuote,
 } from "../src/lib/feeForwarder.ts";
 import { handlePayGet, handlePayPost } from "../src/lib/payRouteHandler.ts";
@@ -91,21 +93,22 @@ function makeContractInvocation(contractId, method, args, subInvocations = []) {
   });
 }
 
-function makeAddressAuthEntry(address, rootInvocation) {
+function makeAddressAuthEntry(address, rootInvocation, useV2 = false) {
+  const inner = new xdr.SorobanAddressCredentials({
+    address: new Address(address).toScAddress(),
+    nonce: xdr.Int64.fromString("987654"),
+    signatureExpirationLedger: useV2 ? 0 : 9_999_999,
+    signature: xdr.ScVal.scvVoid(),
+  });
   return new xdr.SorobanAuthorizationEntry({
-    credentials: xdr.SorobanCredentials.sorobanCredentialsAddress(
-      new xdr.SorobanAddressCredentials({
-        address: new Address(address).toScAddress(),
-        nonce: xdr.Int64.fromString("987654"),
-        signatureExpirationLedger: 9_999_999,
-        signature: xdr.ScVal.scvVoid(),
-      })
-    ),
+    credentials: useV2
+      ? xdr.SorobanCredentials.sorobanCredentialsAddressV2(inner)
+      : xdr.SorobanCredentials.sorobanCredentialsAddress(inner),
     rootInvocation,
   });
 }
 
-function buildValidForwardBridgePayload(quote, recipient = EVM_RECIPIENT) {
+function buildValidForwardBridgePayload(quote, recipient = EVM_RECIPIENT, useV2 = false) {
   const bridgeAmount = BigInt(quote.bridgeAmountStroops);
   const feeAmount = BigInt(quote.feeStroops);
   const hostFunc = buildFeeForwarderBridgeHostFunction({
@@ -136,7 +139,8 @@ function buildValidForwardBridgePayload(quote, recipient = EVM_RECIPIENT) {
       "forward_bridge",
       args,
       [feeSub, bridgeSub]
-    )
+    ),
+    useV2
   );
 
   return {
@@ -362,6 +366,174 @@ test("/api/veloce/pay GET returns signed quote and POST enforces allowlist, expi
   // Rejects domain / finality mismatch in hostFunc against expected CCTP constants
   assert.equal(BASE_SEPOLIA_CCTP_DOMAIN, 6);
   assert.equal(BASE_SEPOLIA_CCTP_FINALITY_THRESHOLD, 2000);
+
+  // Accepts Testnet SorobanCredentialsAddressV2 auth entries cleanly
+  const v2IntentId = "22222222-2222-4222-8222-222222222222";
+  const v2Payload = buildValidForwardBridgePayload(quote, EVM_RECIPIENT, true);
+  const v2Res = await handlePayPost(
+    new Request("http://localhost:3000/api/veloce/pay", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...v2Payload, intentId: v2IntentId }),
+    }),
+    submitDeps
+  );
+  assert.equal(v2Res.status, 200);
+  assert.equal(v2Res.body.success, true);
+
+  // Rejects SorobanCredentialsAddressV2 when signer credential address does not match sender smart account
+  const v2Decoded = xdr.SorobanAuthorizationEntry.fromXDR(v2Payload.auth[0], "base64");
+  const wrongV2Entry = makeAddressAuthEntry(
+    Keypair.random().publicKey(),
+    v2Decoded.rootInvocation,
+    true
+  );
+  const wrongV2Res = await handlePayPost(
+    new Request("http://localhost:3000/api/veloce/pay", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ...v2Payload,
+        auth: [wrongV2Entry.toXDR("base64")],
+        intentId: "44444444-4444-4444-8444-444444444444",
+      }),
+    }),
+    submitDeps
+  );
+  assert.equal(wrongV2Res.status, 403);
+});
+
+test("FeeForwarder client auth validation allows exact USDC transfers (V1/V2) and rejects approve/transfer_from/arbitrary recipient before signing", async () => {
+  const quote = createSignedFeeQuote({
+    bridgeAmountStroops: 25_0000000n,
+    currentLedger: 5_000,
+    ttlLedgers: 120,
+    signingSecret: TEST_SIGNING_SECRET,
+  });
+  const payload = buildValidForwardBridgePayload(quote, EVM_RECIPIENT, true);
+  const hostFunc = xdr.HostFunction.fromXDR(payload.func, "base64");
+  const args = hostFunc.invokeContract.args;
+  const v2Entry = xdr.SorobanAuthorizationEntry.fromXDR(payload.auth[0], "base64");
+
+  const expected = {
+    smartAccountId: SMART_ACCOUNT_ID,
+    feeForwarderContractId: quote.feeForwarderContractId,
+    feeCollector: quote.feeCollector,
+    usdcSacId: DEFAULT_USDC_SAC_ID,
+    bridgeAmountStroops: BigInt(quote.bridgeAmountStroops),
+    feeAmountStroops: BigInt(quote.feeStroops),
+    quoteExpiryLedger: quote.quoteExpiryLedger,
+    recipientEvmAddress: EVM_RECIPIENT,
+    maxCctpFeeStroops: 50_000n,
+  };
+  assert.doesNotThrow(() => assertFeeForwarderAuthorizationEntry(v2Entry, expected));
+
+  let signCalls = 0;
+  let capturedOptions;
+  const credentialBytes = Buffer.from("pay-passkey-cred");
+  const webAuthnKeyData = Buffer.concat([Buffer.alloc(65, 7), credentialBytes]);
+  const credentialId = credentialBytes.toString("base64url");
+  const simRpc = {
+    getLatestLedger: async () => ({ sequence: 5_010 }),
+    simulateTransaction: async () => ({
+      result: { retval: xdr.ScVal.scvVoid(), auth: [v2Entry] },
+    }),
+  };
+  const prepared = await prepareAndAuthorizeFeeForwarderBridge({
+    kit: {
+      isConnected: true,
+      contractId: SMART_ACCOUNT_ID,
+      credentialId,
+      rpc: simRpc,
+      rules: {
+        list: async () => [
+          {
+            id: 0,
+            name: "default-owner",
+            context_type: { tag: "Default", values: undefined },
+            signers: [{ tag: "External", values: ["CC7EKIHQP3TN4CARQDND6CEOY2UXLWWC2X5GHTD5NLAT7BG5GPZIOM3F", webAuthnKeyData] }],
+            policies: [],
+            signer_ids: [],
+            policy_ids: [],
+          },
+          {
+            id: 1,
+            name: "veloce-usdc-cap",
+            context_type: { tag: "CallContract", values: [DEFAULT_USDC_SAC_ID] },
+            signers: [{ tag: "External", values: ["CAAVTMCBXEIBPR64EAASKFXERVPYFZA2JYP5A3BG6PESWEFUJX5IHKN4", Buffer.alloc(32, 3)] }],
+            policies: ["CAAXBQ4HPYEM7EO75IFDHTQHPMZVP52FSYV2NGYDGJKUWGQH2HSBTBFH"],
+            signer_ids: [],
+            policy_ids: [],
+          },
+        ],
+      },
+      signAuthEntry: async (entry, options) => {
+        signCalls += 1;
+        capturedOptions = options;
+        return entry;
+      },
+    },
+    smartAccountId: SMART_ACCOUNT_ID,
+    quote,
+    recipientEvmAddress: EVM_RECIPIENT,
+    maxCctpFeeUsdc: "0.005",
+    networkPassphrase: "Test SDF Network ; September 2015",
+    usdcSacId: DEFAULT_USDC_SAC_ID,
+  });
+  assert.equal(signCalls, 1);
+  assert.deepEqual(capturedOptions?.contextRuleIds, [0, 0, 0]);
+  assert.equal(prepared.authorization.credentials.type, "sorobanCredentialsAddressV2");
+
+  const attacker = Keypair.random().publicKey();
+  const validSubs = v2Entry.rootInvocation.subInvocations;
+  for (const badSubs of [
+    [
+      makeContractInvocation(DEFAULT_USDC_SAC_ID, "approve", [
+        new Address(SMART_ACCOUNT_ID).toScVal(),
+        new Address(quote.feeCollector).toScVal(),
+        nativeToScVal(BigInt(quote.feeStroops), { type: "i128" }),
+        nativeToScVal(9_999_999, { type: "u32" }),
+      ]),
+      validSubs[1],
+    ],
+    [
+      validSubs[0],
+      makeContractInvocation(DEFAULT_USDC_SAC_ID, "transfer_from", [
+        new Address(quote.feeForwarderContractId).toScVal(),
+        new Address(SMART_ACCOUNT_ID).toScVal(),
+        new Address(quote.feeForwarderContractId).toScVal(),
+        nativeToScVal(BigInt(quote.bridgeAmountStroops), { type: "i128" }),
+      ]),
+    ],
+    [
+      validSubs[0],
+      makeContractInvocation(DEFAULT_USDC_SAC_ID, "transfer", [
+        new Address(SMART_ACCOUNT_ID).toScVal(),
+        new Address(attacker).toScVal(),
+        nativeToScVal(BigInt(quote.bridgeAmountStroops), { type: "i128" }),
+      ]),
+    ],
+    [
+      makeContractInvocation(DEFAULT_DEMO_VAULT_ID, "transfer", [
+        new Address(SMART_ACCOUNT_ID).toScVal(),
+        new Address(quote.feeCollector).toScVal(),
+        nativeToScVal(BigInt(quote.feeStroops), { type: "i128" }),
+      ]),
+      validSubs[1],
+    ],
+  ]) {
+    const badEntry = makeAddressAuthEntry(
+      SMART_ACCOUNT_ID,
+      makeContractInvocation(
+        quote.feeForwarderContractId,
+        "forward_bridge",
+        args,
+        badSubs
+      ),
+      true
+    );
+    assert.throws(() => assertFeeForwarderAuthorizationEntry(badEntry, expected));
+  }
 });
 
 test("stealth meta-address derivation, view-tag scanning, announcement API, and local spending-key recovery", async () => {

@@ -753,6 +753,12 @@ export async function installSessionDualRules(params: {
   sessionPublicKey: string;
   maxCapUsdc: string;
   ttlLedgers?: number;
+  onProgress?: (progress: {
+    step: number;
+    totalSteps: number;
+    phase: "awaiting_passkey" | "confirming_on_chain";
+    ruleId?: number;
+  }) => void;
 }) {
   const maxCapStroops = usdcAmountToStroops(params.maxCapUsdc);
   const ttlLedgers = params.ttlLedgers ?? DEFAULT_RULE_TTL_LEDGERS;
@@ -762,6 +768,7 @@ export async function installSessionDualRules(params: {
     sessionSignerType: "ed25519",
     maxCapStroops,
     ttlLedgers,
+    onProgress: params.onProgress,
   });
 
   await recordPublicSessionEvent({
@@ -790,6 +797,12 @@ export async function revokeSessionDualRules(params: {
   usdcRuleId?: number;
   vaultRuleId?: number;
   sessionPublicKey?: string;
+  onProgress?: (progress: {
+    step: number;
+    totalSteps: number;
+    phase: "awaiting_passkey" | "confirming_on_chain";
+    ruleId?: number;
+  }) => void;
 }) {
   const explicitIds = [params.usdcRuleId, params.vaultRuleId].filter(
     (id): id is number => typeof id === "number"
@@ -797,6 +810,7 @@ export async function revokeSessionDualRules(params: {
   const revoked = await revokeExecutorRule(params.kit, {
     ruleIds: explicitIds.length > 0 ? explicitIds : undefined,
     sessionPublicKey: params.sessionPublicKey,
+    onProgress: params.onProgress,
   });
 
   await recordPublicSessionEvent({

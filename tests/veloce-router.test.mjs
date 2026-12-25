@@ -28,6 +28,7 @@ import {
 import {
   hasMatchingPublicEvent,
   clearFailedBridgeIntent,
+  clearStaleOrFailedBridgeIntent,
   reconcileRouterBridgeIntent,
   runPostConfirmationTasks,
   startNewBridgeIntent,
@@ -35,6 +36,12 @@ import {
   submitFuncAuthViaRelayWithOutcome,
 } from "../src/lib/relayClient.ts";
 import {
+  DEFAULT_SMART_ACCOUNT_WASM_HASH,
+  extractFuncAuthSmartAccount,
+  validateRelayPayloadScope,
+} from "../src/lib/relaySecurity.ts";
+import {
+  assertRouterBridgeAuthorizationEntry,
   assertSessionDepositAuthorizationTree,
   verifyNegativeAttackSubmission,
 } from "../src/lib/authorizationValidation.ts";
@@ -72,6 +79,20 @@ function authEntry(address, rootInvocation) {
         address: new Address(address).toScAddress(),
         nonce: xdr.Int64.fromString("12345"),
         signatureExpirationLedger: 9_999_999,
+        signature: xdr.ScVal.scvVoid(),
+      })
+    ),
+    rootInvocation,
+  });
+}
+
+function authEntryV2(address, rootInvocation) {
+  return new xdr.SorobanAuthorizationEntry({
+    credentials: xdr.SorobanCredentials.sorobanCredentialsAddressV2(
+      new xdr.SorobanAddressCredentials({
+        address: new Address(address).toScAddress(),
+        nonce: xdr.Int64.fromString("12345"),
+        signatureExpirationLedger: 0,
         signature: xdr.ScVal.scvVoid(),
       })
     ),
@@ -146,7 +167,7 @@ function makeRpc({
   };
 }
 
-function makeExpectedBridgeAuth(hostFunc) {
+function makeExpectedBridgeAuth(hostFunc, useV2 = false) {
   const args = hostFunc.invokeContract.args;
   const amount = args[1];
   const transfer = invocation(USDC, "transfer", [
@@ -154,7 +175,8 @@ function makeExpectedBridgeAuth(hostFunc) {
     new Address(CONFIG.contractId).toScVal(),
     amount,
   ]);
-  return authEntry(SMART_ACCOUNT, invocation(CONFIG.contractId, "bridge_usdc", args, [transfer]));
+  const root = invocation(CONFIG.contractId, "bridge_usdc", args, [transfer]);
+  return useV2 ? authEntryV2(SMART_ACCOUNT, root) : authEntry(SMART_ACCOUNT, root);
 }
 
 test("prepares a typed Base Sepolia router call with live fee check", async () => {
@@ -240,12 +262,14 @@ test("passkey authorization is prepared only for the exact router and nested USD
   const rpc = makeRpc({ authFactory: makeExpectedBridgeAuth });
   const service = new VeloceRouterService(rpc, CONFIG);
   let signCount = 0;
+  let capturedOptions;
   const kit = {
     isConnected: true,
     contractId: SMART_ACCOUNT,
     rpc,
-    signAuthEntry: async (entry) => {
+    signAuthEntry: async (entry, options) => {
       signCount += 1;
+      capturedOptions = options;
       return entry;
     },
   };
@@ -258,8 +282,118 @@ test("passkey authorization is prepared only for the exact router and nested USD
     maxCctpFeeUsdc: "0.01",
   });
   assert.equal(signCount, 1);
+  assert.deepEqual(capturedOptions?.contextRuleIds, [0, 0]);
   assert.ok(prepared.authorization instanceof xdr.SorobanAuthorizationEntry);
   assert.equal(prepared.hostFunction.invokeContract.functionName.toString(), "bridge_usdc");
+});
+
+test("router auth check accepts Testnet SorobanCredentialsAddressV2 and rejects approve/transfer_from/arbitrary recipient", async () => {
+  const v2Rpc = makeRpc({ authFactory: (hostFunc) => makeExpectedBridgeAuth(hostFunc, true) });
+  const service = new VeloceRouterService(v2Rpc, CONFIG);
+  const credentialBytes = Buffer.from("passkey-cred-id");
+  const webAuthnKeyData = Buffer.concat([Buffer.alloc(65, 4), credentialBytes]);
+  const credentialId = credentialBytes.toString("base64url");
+  let signCount = 0;
+  let capturedOptions;
+  const prepared = await prepareAndAuthorizeRouterBridge({
+    kit: {
+      isConnected: true,
+      contractId: SMART_ACCOUNT,
+      credentialId,
+      rpc: v2Rpc,
+      rules: {
+        list: async () => [
+          {
+            id: 0,
+            name: "default-owner",
+            context_type: { tag: "Default", values: undefined },
+            signers: [{ tag: "External", values: ["CC7EKIHQP3TN4CARQDND6CEOY2UXLWWC2X5GHTD5NLAT7BG5GPZIOM3F", webAuthnKeyData] }],
+            policies: [],
+            signer_ids: [],
+            policy_ids: [],
+          },
+          {
+            id: 1,
+            name: "veloce-usdc-cap",
+            context_type: { tag: "CallContract", values: [USDC] },
+            signers: [{ tag: "External", values: ["CAAVTMCBXEIBPR64EAASKFXERVPYFZA2JYP5A3BG6PESWEFUJX5IHKN4", Buffer.alloc(32, 9)] }],
+            policies: ["CAAXBQ4HPYEM7EO75IFDHTQHPMZVP52FSYV2NGYDGJKUWGQH2HSBTBFH"],
+            signer_ids: [],
+            policy_ids: [],
+          },
+          {
+            id: 4,
+            name: "owner-router-rule",
+            context_type: { tag: "CallContract", values: [CONFIG.contractId] },
+            signers: [{ tag: "External", values: ["CC7EKIHQP3TN4CARQDND6CEOY2UXLWWC2X5GHTD5NLAT7BG5GPZIOM3F", webAuthnKeyData] }],
+            policies: [],
+            signer_ids: [],
+            policy_ids: [],
+          },
+        ],
+      },
+      signAuthEntry: async (entry, options) => {
+        signCount += 1;
+        capturedOptions = options;
+        return entry;
+      },
+    },
+    smartAccountId: SMART_ACCOUNT,
+    service,
+    amountUsdc: "1",
+    recipientEvmAddress: RECIPIENT,
+    maxCctpFeeUsdc: "0.01",
+  });
+  assert.equal(signCount, 1);
+  assert.deepEqual(capturedOptions?.contextRuleIds, [4, 0]);
+  assert.equal(prepared.authorization.credentials.type, "sorobanCredentialsAddressV2");
+
+  const validHostArgs = prepared.hostFunction.invokeContract.args;
+  const baseExpected = {
+    smartAccountId: SMART_ACCOUNT,
+    routerContractId: CONFIG.contractId,
+    usdcTokenId: USDC,
+    amountStroops: 10_000_000n,
+    recipientEvmAddress: RECIPIENT,
+    maxCctpFeeStroops: 100_000n,
+  };
+  assert.doesNotThrow(() =>
+    assertRouterBridgeAuthorizationEntry(prepared.authorization, baseExpected)
+  );
+
+  for (const badSub of [
+    invocation(USDC, "approve", [
+      new Address(SMART_ACCOUNT).toScVal(),
+      new Address(CONFIG.contractId).toScVal(),
+      nativeToScVal(10_000_000n, { type: "i128" }),
+      nativeToScVal(9_999_999, { type: "u32" }),
+    ]),
+    invocation(USDC, "transfer_from", [
+      new Address(CONFIG.contractId).toScVal(),
+      new Address(SMART_ACCOUNT).toScVal(),
+      new Address(CONFIG.contractId).toScVal(),
+      nativeToScVal(10_000_000n, { type: "i128" }),
+    ]),
+    invocation(USDC, "transfer", [
+      new Address(SMART_ACCOUNT).toScVal(),
+      new Address(DEFAULT_TESTNET_ROUTER_ADMIN).toScVal(),
+      nativeToScVal(10_000_000n, { type: "i128" }),
+    ]),
+    invocation(CONFIG.tokenMessengerMinterId, "transfer", [
+      new Address(SMART_ACCOUNT).toScVal(),
+      new Address(CONFIG.contractId).toScVal(),
+      nativeToScVal(10_000_000n, { type: "i128" }),
+    ]),
+  ]) {
+    const badEntry = authEntryV2(
+      SMART_ACCOUNT,
+      invocation(CONFIG.contractId, "bridge_usdc", validHostArgs, [badSub])
+    );
+    assert.throws(
+      () => assertRouterBridgeAuthorizationEntry(badEntry, baseExpected),
+      /unexpected router call tree/
+    );
+  }
 });
 
 test("rejects mismatched authorization before invoking the passkey signer", async () => {
@@ -881,6 +1015,15 @@ test("session deposit auth tree rejects wrong vault, token, amount, and descenda
     ], nested)])
   );
   assert.doesNotThrow(() => assertSessionDepositAuthorizationTree(makeDepositEntry(), expected));
+  assert.doesNotThrow(() =>
+    assertSessionDepositAuthorizationTree(
+      authEntryV2(
+        SMART_ACCOUNT,
+        makeDepositEntry().rootInvocation
+      ),
+      expected
+    )
+  );
   assert.throws(() => assertSessionDepositAuthorizationTree(makeDepositEntry(USDC, SMART_ACCOUNT), expected), /Unexpected complete DemoVault/);
   assert.throws(() => assertSessionDepositAuthorizationTree(makeDepositEntry(CONFIG.contractId), expected), /Unexpected complete DemoVault/);
   assert.throws(() => assertSessionDepositAuthorizationTree(makeDepositEntry(USDC, CONFIG.contractId, amount + 1n), expected), /Unexpected complete DemoVault/);
@@ -895,4 +1038,64 @@ test("negative proof result is verified against RPC before it is called on-chain
   });
   const successRpc = rpcWithStatus(() => ({ status: RpcApi.GetTransactionStatus.SUCCESS }));
   await assert.rejects(() => verifyNegativeAttackSubmission(successRpc, relayHash), /SECURITY ALERT/);
+});
+
+test("relay smart-account extraction and scope validation accept SorobanCredentialsAddressV2 for idempotent bridge intents", async () => {
+  const hostFunc = new VeloceRouterService(makeRpc(), CONFIG).createBridgeIntent({
+    smartAccountId: SMART_ACCOUNT,
+    amountUsdc: "10",
+    recipientEvmAddress: RECIPIENT,
+    maxCctpFeeUsdc: "0.01",
+  }).hostFunction;
+  const v2Auth = makeExpectedBridgeAuth(hostFunc, true);
+  const body = {
+    mode: "func",
+    func: hostFunc.toXDR("base64"),
+    auth: [v2Auth.toXDR("base64")],
+    intentId: "33333333-3333-4333-8333-333333333333",
+  };
+
+  assert.equal(extractFuncAuthSmartAccount(body), SMART_ACCOUNT);
+
+  const smartAccountRpc = makeRpc({ wasmHash: DEFAULT_SMART_ACCOUNT_WASM_HASH });
+  await assert.doesNotReject(() =>
+    validateRelayPayloadScope(body, smartAccountRpc, Networks.TESTNET)
+  );
+
+  const srcAuth = new xdr.SorobanAuthorizationEntry({
+    credentials: xdr.SorobanCredentials.sorobanCredentialsSourceAccount(),
+    rootInvocation: v2Auth.rootInvocation,
+  });
+  const srcBody = { ...body, auth: [srcAuth.toXDR("base64")] };
+  assert.equal(extractFuncAuthSmartAccount(srcBody), undefined);
+  await assert.rejects(
+    () => validateRelayPayloadScope(srcBody, smartAccountRpc, Networks.TESTNET),
+    /SourceAccount/
+  );
+});
+
+test("clearStaleOrFailedBridgeIntent resets failed or unbroadcast locks for seamless mode switching while preserving active txHashes", async () => {
+  const storage = emptyStorage();
+  await startNewBridgeIntent(SMART_ACCOUNT, relayHostFunc, storage);
+  // 1. Unbroadcast `created` lock clears cleanly so switching Direct Router <-> FeeForwarder succeeds
+  assert.equal(clearStaleOrFailedBridgeIntent(SMART_ACCOUNT, storage), true);
+  assert.equal(storage.getItem(`veloce:bridge-active-intent:${SMART_ACCOUNT}`), null);
+
+  // 2. Failed lock with a txHash also clears cleanly
+  const intentTwo = await startNewBridgeIntent(SMART_ACCOUNT, relayHostFunc, storage);
+  storage.setItem(
+    `veloce:bridge-intent:${SMART_ACCOUNT}:${intentTwo.intentId}`,
+    JSON.stringify({ ...intentTwo, state: "failed", txHash: relayHash })
+  );
+  assert.equal(clearStaleOrFailedBridgeIntent(SMART_ACCOUNT, storage), true);
+  assert.equal(storage.getItem(`veloce:bridge-active-intent:${SMART_ACCOUNT}`), null);
+
+  // 3. Submitted intent with a 64-hex txHash MUST remain locked
+  const intentThree = await startNewBridgeIntent(SMART_ACCOUNT, relayHostFunc, storage);
+  storage.setItem(
+    `veloce:bridge-intent:${SMART_ACCOUNT}:${intentThree.intentId}`,
+    JSON.stringify({ ...intentThree, state: "submitted", txHash: relayHash })
+  );
+  assert.equal(clearStaleOrFailedBridgeIntent(SMART_ACCOUNT, storage), false);
+  assert.equal(storage.getItem(`veloce:bridge-active-intent:${SMART_ACCOUNT}`), intentThree.intentId);
 });

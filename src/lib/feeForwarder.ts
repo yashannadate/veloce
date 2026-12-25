@@ -20,7 +20,9 @@ import {
   BASE_SEPOLIA_CCTP_FINALITY_THRESHOLD,
   DEFAULT_TESTNET_ROUTER_ADMIN,
   STROOPS_PER_BASE_USDC_UNIT,
+  resolveOwnerContextRuleIdsForAuthEntry,
 } from "./veloceRouter.ts";
+import { extractAuthorizedCredentialAddress } from "./authorizationValidation.ts";
 
 export const DEFAULT_FEE_FORWARDER_BASE_FEE_STROOPS = 2_500_000n; // $0.25 USDC service fee
 export const DEFAULT_FEE_FORWARDER_BPS = 10n; // 0.10% service fee
@@ -448,6 +450,87 @@ function assertTransferSubInvocation(
   return fn.args.every((arg, i) => sameScVal(arg, expectedArgs[i]));
 }
 
+export function assertFeeForwarderAuthorizationEntry(
+  entry: xdr.SorobanAuthorizationEntry,
+  params: {
+    smartAccountId: string;
+    feeForwarderContractId: string;
+    feeCollector: string;
+    usdcSacId: string;
+    bridgeAmountStroops: bigint;
+    feeAmountStroops: bigint;
+    quoteExpiryLedger: number;
+    recipientEvmAddress: string;
+    maxCctpFeeStroops: bigint;
+  }
+): void {
+  const reject = (reason: string, code = "FORBIDDEN_AUTH"): never => {
+    const err = new Error(reason) as Error & { code: string };
+    err.code = code;
+    throw err;
+  };
+
+  if (entry.credentials.type === "sorobanCredentialsSourceAccount") {
+    return reject("SourceAccount credentials are forbidden on FeeForwarder bridges.");
+  }
+  const credentialAddress = extractAuthorizedCredentialAddress(entry.credentials);
+  if (!credentialAddress) {
+    return reject("Only SorobanCredentials::Address or AddressV2 is permitted on FeeForwarder bridges.");
+  }
+  if (credentialAddress !== params.smartAccountId) {
+    return reject("Authorization credential address does not match sender smart account.");
+  }
+
+  const recipientBytes = parseRecipientBytes(params.recipientEvmAddress);
+  const expectedRootArgs = [
+    Address.fromString(params.smartAccountId).toScVal(),
+    nativeToScVal(params.bridgeAmountStroops, { type: "i128" }),
+    nativeToScVal(params.feeAmountStroops, { type: "i128" }),
+    nativeToScVal(params.quoteExpiryLedger, { type: "u32" }),
+    nativeToScVal(BASE_SEPOLIA_CCTP_DOMAIN, { type: "u32" }),
+    nativeToScVal(recipientBytes, { type: "bytes" }),
+    nativeToScVal(params.maxCctpFeeStroops, { type: "i128" }),
+    nativeToScVal(BASE_SEPOLIA_CCTP_FINALITY_THRESHOLD, { type: "u32" }),
+  ];
+
+  const root = entry.rootInvocation;
+  if (
+    root.function.type !== "sorobanAuthorizedFunctionTypeContractFn" ||
+    Address.fromScAddress(root.function.contractFn.contractAddress).toString() !==
+      params.feeForwarderContractId ||
+    root.function.contractFn.functionName.toString() !== "forward_bridge" ||
+    root.function.contractFn.args.length !== expectedRootArgs.length ||
+    root.function.contractFn.args.some((arg, i) => !sameScVal(arg, expectedRootArgs[i])) ||
+    root.subInvocations.length !== 2
+  ) {
+    return reject(
+      "Authorization tree must match FeeForwarder::forward_bridge and its two USDC transfers."
+    );
+  }
+
+  const [feeTransfer, bridgeTransfer] = root.subInvocations;
+  if (
+    !assertTransferSubInvocation(
+      feeTransfer,
+      params.usdcSacId,
+      params.smartAccountId,
+      params.feeCollector,
+      params.feeAmountStroops
+    ) ||
+    !assertTransferSubInvocation(
+      bridgeTransfer,
+      params.usdcSacId,
+      params.smartAccountId,
+      params.feeForwarderContractId,
+      params.bridgeAmountStroops
+    )
+  ) {
+    return reject(
+      "Sub-invocations must match exact USDC fee transfer and FeeForwarder bridge transfer."
+    );
+  }
+}
+
 export async function assertFeeForwarderAuthorizationTree(params: {
   hostFunc: xdr.HostFunction;
   authEntries: xdr.SorobanAuthorizationEntry[];
@@ -490,8 +573,9 @@ export async function assertFeeForwarderAuthorizationTree(params: {
   if (entry.credentials.type === "sorobanCredentialsSourceAccount") {
     return reject("SourceAccount credentials are forbidden on /api/veloce/pay.");
   }
-  if (entry.credentials.type !== "sorobanCredentialsAddress") {
-    return reject("Only SorobanCredentials::Address is permitted on /api/veloce/pay.");
+  const credentialAddress = extractAuthorizedCredentialAddress(entry.credentials);
+  if (!credentialAddress) {
+    return reject("Only SorobanCredentials::Address or AddressV2 is permitted on /api/veloce/pay.");
   }
 
   const args = hostCall.args;
@@ -512,10 +596,7 @@ export async function assertFeeForwarderAuthorizationTree(params: {
   if (!StrKey.isValidContract(smartAccountId)) {
     return reject("Sender must be a verified C... passkey smart account.", "FORBIDDEN_CONTRACT");
   }
-  if (
-    Address.fromScAddress(entry.credentials.address.address).toString() !==
-    smartAccountId
-  ) {
+  if (credentialAddress !== smartAccountId) {
     return reject("Authorization credential address does not match sender smart account.");
   }
 
@@ -677,6 +758,22 @@ export async function prepareAndAuthorizeFeeForwarderBridge(params: {
     );
   }
 
+  assertFeeForwarderAuthorizationEntry(authEntries[0], {
+    smartAccountId: params.smartAccountId,
+    feeForwarderContractId: params.quote.feeForwarderContractId,
+    feeCollector: params.quote.feeCollector,
+    usdcSacId: params.usdcSacId,
+    bridgeAmountStroops: BigInt(params.quote.bridgeAmountStroops),
+    feeAmountStroops: BigInt(params.quote.feeStroops),
+    quoteExpiryLedger: params.quote.quoteExpiryLedger,
+    recipientEvmAddress: params.recipientEvmAddress,
+    maxCctpFeeStroops,
+  });
+
+  const contextRuleIds = await resolveOwnerContextRuleIdsForAuthEntry(
+    params.kit,
+    authEntries[0]
+  );
   const latestLedger = await params.kit.rpc.getLatestLedger();
   if (latestLedger.sequence > params.quote.quoteExpiryLedger) {
     throw new Error("Fee quote expired before passkey signing; request a fresh quote.");
@@ -684,6 +781,7 @@ export async function prepareAndAuthorizeFeeForwarderBridge(params: {
 
   const authorization = await params.kit.signAuthEntry(authEntries[0], {
     expiration: Math.min(latestLedger.sequence + 120, params.quote.quoteExpiryLedger),
+    contextRuleIds,
   });
 
   return { hostFunction, authorization, maxCctpFeeStroops };

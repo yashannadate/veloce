@@ -32,6 +32,7 @@ import { useVeloce } from "@/components/VeloceProvider";
 import {
   DEFAULT_RULE_TTL_LEDGERS,
   formatStroopsToUsdc,
+  stellarExpertTxUrl,
 } from "@/lib/orchestrator";
 
 export default function PolicyPage() {
@@ -39,6 +40,8 @@ export default function PolicyPage() {
     isOwnerConnected,
     snapshot,
     busyAction,
+    banner,
+    policyProgress,
     createWalletAction,
     reconnectWalletAction,
     setupPolicyAction,
@@ -276,14 +279,43 @@ export default function PolicyPage() {
                     </VStack>
                   </HStack>
 
+                  {policyProgress?.kind === "revoke" && (
+                    <VStack
+                      gap={2}
+                      width="100%"
+                      className="rounded-xl border border-rose-200/80 bg-rose-50/60 p-4"
+                    >
+                      <HStack align="center" justify="between" wrap="wrap" gap={2}>
+                        <Text size="xsm" weight="semibold" className="text-[#111113]">
+                          {policyProgress.stepTitle}
+                        </Text>
+                        <Badge
+                          variant="neutral"
+                          label={
+                            policyProgress.phase === "awaiting_passkey"
+                              ? "Waiting for Passkey"
+                              : "Confirming On-Chain"
+                          }
+                        />
+                      </HStack>
+                      <Text size="xsm" className="leading-relaxed text-[#475569]">
+                        {policyProgress.stepDescription}
+                      </Text>
+                    </VStack>
+                  )}
+
                   <Button
                     variant="destructive"
-                    label="Revoke All Session Access"
+                    label={
+                      busyAction === "revokeRules"
+                        ? policyProgress?.totalSteps === 1
+                          ? "Revoking Session Access..."
+                          : `Revoking All Sessions (${policyProgress?.currentStep ?? 1}/${policyProgress?.totalSteps ?? 2})...`
+                        : "Revoke All Session Access"
+                    }
                     icon={<ShieldAlert className="h-4 w-4" />}
                     isLoading={busyAction === "revokeRules"}
-                    isDisabled={
-                      busyAction !== null && busyAction !== "revokeRules"
-                    }
+                    isDisabled={!isOwnerConnected || busyAction !== null}
                     onClick={() => void revokePolicyAction()}
                     width="100%"
                   />
@@ -303,7 +335,7 @@ export default function PolicyPage() {
                       Set New Spending Limit
                     </Heading>
                     <Text size="sm" as="p" className="leading-relaxed text-[#475569]">
-                      Confirm once with your Passkey Wallet to allow automated deposits into your Protected Vault up to your chosen limit and duration.
+                      Approve two quick passkey steps to set your cumulative USDC limit and connect it to your Protected Vault.
                     </Text>
                   </VStack>
 
@@ -413,13 +445,89 @@ export default function PolicyPage() {
                     </VStack>
                   </Card>
 
+                  {policyProgress?.kind === "setup" ? (
+                    <VStack
+                      gap={3}
+                      width="100%"
+                      className="rounded-2xl border border-[#5E5CE6]/30 bg-[#F4F3F8] p-4"
+                    >
+                      <HStack align="center" justify="between" wrap="wrap" gap={2}>
+                        <Text size="xsm" weight="semibold" className="text-[#111113]">
+                          {policyProgress.stepTitle}
+                        </Text>
+                        <Badge
+                          variant="neutral"
+                          label={
+                            policyProgress.phase === "awaiting_passkey"
+                              ? "Waiting for Passkey"
+                              : "Activating On-Chain"
+                          }
+                        />
+                      </HStack>
+                      <HStack gap={2} width="100%">
+                        <VStack
+                          className={`h-1.5 flex-1 rounded-full ${
+                            policyProgress.currentStep >= 1
+                              ? "bg-[#5E5CE6]"
+                              : "bg-indigo-200/70"
+                          }`}
+                        />
+                        <VStack
+                          className={`h-1.5 flex-1 rounded-full ${
+                            policyProgress.currentStep >= 2
+                              ? "bg-[#5E5CE6]"
+                              : "bg-indigo-200/70"
+                          }`}
+                        />
+                      </HStack>
+                      <Text size="xsm" className="leading-relaxed text-[#475569]">
+                        {policyProgress.stepDescription}
+                      </Text>
+                    </VStack>
+                  ) : (
+                    <VStack
+                      gap={1}
+                      width="100%"
+                      className="rounded-2xl border border-indigo-100/80 bg-[#F4F3F8] p-4"
+                    >
+                      <Text size="xsm" weight="semibold" className="text-[#111113]">
+                        Two quick passkey confirmations required
+                      </Text>
+                      <Text size="xsm" className="leading-relaxed text-[#475569]">
+                        Step 1 locks your USDC spending cap and transfers-only rule. Step 2 pairs your Protected Vault—both prompts are normal and required by Stellar smart accounts.
+                      </Text>
+                    </VStack>
+                  )}
+
+                  {banner?.tone === "success" &&
+                    (banner.title === "Spending Policy Activated" ||
+                      banner.title === "Session Access Revoked") &&
+                    banner.txHash && (
+                      <HStack
+                        align="center"
+                        justify="between"
+                        wrap="wrap"
+                        gap={2}
+                        className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3"
+                      >
+                        <Text size="xsm" weight="medium" className="text-emerald-900">
+                          {banner.title}
+                        </Text>
+                        <a
+                          href={stellarExpertTxUrl(banner.txHash)}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-xs font-medium text-[#5E5CE6] underline"
+                        >
+                          View Receipt
+                        </a>
+                      </HStack>
+                    )}
+
                   <button
                     type="button"
                     suppressHydrationWarning
-                    disabled={
-                      !isOwnerConnected ||
-                      (busyAction !== null && busyAction !== "setupDualRules")
-                    }
+                    disabled={!isOwnerConnected || busyAction !== null}
                     onClick={() =>
                       void setupPolicyAction(capUsdc, computedTtlLedgers)
                     }
@@ -432,7 +540,9 @@ export default function PolicyPage() {
                     <ShieldCheck className="h-4 w-4" />
                     <Text as="span" type="inherit">
                       {busyAction === "setupDualRules"
-                        ? "Awaiting Passkey & Confirming..."
+                        ? policyProgress?.phase === "confirming_on_chain"
+                          ? `Activating Policy On-Chain (${policyProgress.currentStep}/${policyProgress.totalSteps})...`
+                          : `Waiting for Passkey (${policyProgress?.currentStep ?? 1}/${policyProgress?.totalSteps ?? 2})...`
                         : "Sign & Activate Spending Policy"}
                     </Text>
                   </button>
