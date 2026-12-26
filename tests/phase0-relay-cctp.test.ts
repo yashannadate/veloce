@@ -47,6 +47,7 @@ import {
 import {
   DEFAULT_TESTNET_ED25519_VERIFIER,
   executeSessionAtomicDeposit,
+  executeSessionSwapAsset,
   ruleMatchesSessionPublicKey,
 } from "../src/lib/orchestrator";
 
@@ -955,7 +956,35 @@ test("detects browser session key mismatch before submitting automated deposit",
         expiryLedger: 9_999_999,
         vaultRule: onChainVaultRule,
       }),
-    /Session key changed or policy not active/
+    /Spending limit signer changed or limit is paused/
+  );
+
+  const usdcSwapRule: ContextRule = {
+    id: 7,
+    name: "veloce-swap-usdc",
+    context_type: createCallContractContext(DEFAULT_USDC_SAC_ID),
+    signers: [
+      createEd25519Signer(
+        DEFAULT_TESTNET_ED25519_VERIFIER,
+        authorizedKp.rawPublicKey()
+      ),
+    ],
+    signer_ids: [1],
+    policies: [],
+    policy_ids: [],
+    valid_until: 9_999_999,
+  };
+
+  await assert.rejects(
+    () =>
+      executeSessionSwapAsset({
+        smartAccountId: SMART_ACCOUNT_ID,
+        sessionSecret: staleKp.secret(),
+        direction: "usdc_to_xlm",
+        amountStroops: 10_000_000n,
+        swapRule: usdcSwapRule,
+      }),
+    /Instant swap session does not match/
   );
 });
 

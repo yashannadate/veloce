@@ -9,6 +9,7 @@ import React, {
   useState,
 } from "react";
 import type { SmartAccountKit } from "smart-account-kit";
+import { StrKey } from "@stellar/stellar-sdk";
 import { PartialDualRuleSetupError } from "@/sdk/smartAccount";
 import {
   DEFAULT_RULE_TTL_LEDGERS,
@@ -19,14 +20,16 @@ import {
   executeOwnerDeposit,
   executeOwnerFeeForwarderBridge,
   executeOwnerRouterBridge,
-  executeOwnerUsdcTransfer,
+  executeOwnerSacTransfer,
   executeOwnerWithdraw,
   executeSessionAtomicDeposit,
+  executeSessionSwapAsset,
   extractAuthErrorSummary,
   fetchRelayerHealth,
   fetchSmartAccountSnapshot,
   formatStroopsToUsdc,
   getOrCreateBrowserSessionSigner,
+  installInstantSwapRule,
   installSingleSpendingLimitRule,
   readLastConnectedWalletMeta,
   reconnectBrowserPasskeyWallet,
@@ -50,12 +53,82 @@ type ErrorActionContext =
   | "deposit"
   | "ownerDeposit"
   | "transfer"
+  | "swap"
   | "bridge"
   | "policy"
   | "withdraw"
   | "wallet"
   | "security"
   | "ttl";
+
+const ACTIVITY_LOG_STORAGE_PREFIX = "veloce:activity-log:v1:";
+
+function parseStrictPositiveStroops(raw: string): bigint | null {
+  const cleaned = raw.trim();
+  if (!/^\d+(?:\.\d{1,7})?$/.test(cleaned)) {
+    return null;
+  }
+  const [whole, frac = ""] = cleaned.split(".");
+  const stroops = BigInt(`${whole}${frac.padEnd(7, "0")}`);
+  return stroops > 0n ? stroops : null;
+}
+
+function isValidStellarRecipient(address: string): boolean {
+  const trimmed = address.trim();
+  return (
+    StrKey.isValidEd25519PublicKey(trimmed) ||
+    StrKey.isValidContract(trimmed) ||
+    StrKey.isValidMed25519PublicKey(trimmed)
+  );
+}
+
+function readLocalActivityEvents(accountId: string): PublicSessionEvent[] {
+  if (typeof window === "undefined" || !accountId) return [];
+  try {
+    const raw = window.localStorage.getItem(
+      `${ACTIVITY_LOG_STORAGE_PREFIX}${accountId}`
+    );
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as PublicSessionEvent[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalActivityEvents(
+  accountId: string,
+  events: PublicSessionEvent[]
+): void {
+  if (typeof window === "undefined" || !accountId) return;
+  try {
+    window.localStorage.setItem(
+      `${ACTIVITY_LOG_STORAGE_PREFIX}${accountId}`,
+      JSON.stringify(events.slice(0, 60))
+    );
+  } catch {
+    // Non-fatal localStorage persistence fallback.
+  }
+}
+
+function mergeActivityEvents(
+  primary: PublicSessionEvent[],
+  secondary: PublicSessionEvent[]
+): PublicSessionEvent[] {
+  const merged: PublicSessionEvent[] = [];
+  for (const evt of [...primary, ...secondary]) {
+    if (!evt || typeof evt.id !== "string" || typeof evt.title !== "string") {
+      continue;
+    }
+    const duplicateById = merged.some((row) => row.id === evt.id);
+    if (duplicateById || hasMatchingPublicEvent(merged, evt)) {
+      continue;
+    }
+    merged.push(evt);
+  }
+  merged.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+  return merged.slice(0, 60);
+}
 
 function clearUnbroadcastBridgeIntent(accountId: string): boolean {
   return clearStaleOrFailedBridgeIntent(accountId);
@@ -134,9 +207,17 @@ function sanitizeUiError(
   }
   if (
     actionContext === "transfer" &&
-    /Error\(Contract,\s*#13\b\)/i.test(raw)
+    /Error\(Contract,\s*#13\b\)|account entry not found|MissingEntry/i.test(raw)
   ) {
-    return "Recipient Stellar account does not have an active USDC trustline or balance entry on Testnet.";
+    return "Recipient Stellar account is unfunded or missing a trustline on Testnet.";
+  }
+  if (
+    actionContext === "swap" &&
+    /InsufficientBalance|resulting balance|balance is not sufficient|Error\(Contract,\s*#10\b\)/i.test(
+      raw
+    )
+  ) {
+    return "Insufficient XLM balance for this swap.";
   }
   if (
     actionContext === "transfer" &&
@@ -296,8 +377,15 @@ interface VeloceContextValue {
   ownerWithdrawAction: (amountUsdc: string) => Promise<void>;
   ownerTransferAction: (
     recipientAddress: string,
-    amountUsdc: string
+    amount: string,
+    asset?: "USDC" | "XLM"
   ) => Promise<boolean>;
+  enableSwapSessionAction: (asset: "USDC" | "XLM") => Promise<boolean>;
+  swapAssetsAction: (
+    direction: "xlm_to_usdc" | "usdc_to_xlm",
+    amountDecimal: string
+  ) => Promise<boolean>;
+  swapXlmToUsdcAction: () => Promise<boolean>;
   routerBridgeAction: (params: {
     amountUsdc: string;
     recipientEvmAddress: string;
@@ -308,6 +396,7 @@ interface VeloceContextValue {
       ephemeralPubKey: string;
       viewTag: string;
       stealthAddress: string;
+      recipientMainAddress?: string;
     };
   }) => Promise<string | undefined>;
   clearFailedBridgeIntentAction: () => void;
@@ -351,9 +440,15 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
   const kitRef = useRef<SmartAccountKit | null>(null);
   const sessionPubRef = useRef<string>("");
 
+  const smartAccountIdRef = useRef<string>("");
+
   useEffect(() => {
     busyActionRef.current = busyAction;
   }, [busyAction]);
+
+  useEffect(() => {
+    smartAccountIdRef.current = smartAccountId;
+  }, [smartAccountId]);
 
   useEffect(() => {
     kitRef.current = kit;
@@ -386,10 +481,12 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
         timestamp: new Date().toISOString(),
       };
       setLiveEvents((prev) => {
-        if (hasMatchingPublicEvent(prev, next)) {
-          return prev;
+        const merged = mergeActivityEvents([next], prev);
+        const activeId = smartAccountIdRef.current;
+        if (activeId) {
+          writeLocalActivityEvents(activeId, merged);
         }
-        return [next, ...prev].slice(0, 40);
+        return merged;
       });
     },
     []
@@ -424,6 +521,10 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
           // Non-fatal fallback when Testnet RPC snapshot read is temporarily unavailable.
           console.warn("Veloce wallet snapshot refresh failed");
         }
+        const localEvents = readLocalActivityEvents(targetId);
+        if (localEvents.length > 0) {
+          setLiveEvents((prev) => mergeActivityEvents(prev, localEvents));
+        }
         try {
           const res = await fetch(
             `/api/veloce/session?smartAccountId=${encodeURIComponent(targetId)}`,
@@ -433,9 +534,11 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
             success?: boolean;
             data?: { sessions?: Array<{ events?: PublicSessionEvent[] }> };
           };
-          const serverEvents = json.data?.sessions?.[0]?.events;
-          if (Array.isArray(serverEvents) && serverEvents.length > 0) {
-            setLiveEvents(serverEvents);
+          const serverEvents = json.data?.sessions?.[0]?.events ?? [];
+          if (serverEvents.length > 0 || localEvents.length > 0) {
+            const combined = mergeActivityEvents(localEvents, serverEvents);
+            setLiveEvents(combined);
+            writeLocalActivityEvents(targetId, combined);
           }
         } catch {
           // Non-fatal local session log fallback.
@@ -612,6 +715,8 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
   );
 
   const createWalletAction = useCallback(async () => {
+    if (busyActionRef.current) return;
+    busyActionRef.current = "createWallet";
     setBusyAction("createWallet");
     setBanner(null);
     try {
@@ -646,11 +751,14 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
         ),
       });
     } finally {
+      busyActionRef.current = null;
       setBusyAction(null);
     }
   }, [loadSnapshot, pushEvent]);
 
   const reconnectWalletAction = useCallback(async () => {
+    if (busyActionRef.current) return;
+    busyActionRef.current = "reconnectWallet";
     setBusyAction("reconnectWallet");
     setBanner(null);
     try {
@@ -679,6 +787,7 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
         ),
       });
     } finally {
+      busyActionRef.current = null;
       setBusyAction(null);
     }
   }, [loadSnapshot, pushEvent]);
@@ -717,6 +826,14 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
           title: "Passkey Authorization Required",
           detail:
             "Create or reconnect your passkey wallet first to sign a spending policy.",
+        });
+        return;
+      }
+      if (!parseStrictPositiveStroops(capUsdc)) {
+        setBanner({
+          tone: "error",
+          title: "Invalid Daily Limit",
+          detail: "Enter a positive USDC spending limit greater than zero.",
         });
         return;
       }
@@ -1120,6 +1237,7 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
 
   const ownerDepositAction = useCallback(
     async (amountUsdc: string) => {
+      if (busyActionRef.current) return;
       if (!kit || !kit.isConnected || kit.contractId !== smartAccountId) {
         setBanner({
           tone: "error",
@@ -1129,6 +1247,24 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
         });
         return;
       }
+      const parsedStroops = parseStrictPositiveStroops(amountUsdc);
+      if (!parsedStroops) {
+        setBanner({
+          tone: "error",
+          title: "Invalid Amount",
+          detail: "Enter a valid positive USDC amount (up to 7 decimal places).",
+        });
+        return;
+      }
+      if (snapshot && parsedStroops > snapshot.usdcBalanceStroops) {
+        setBanner({
+          tone: "error",
+          title: "Insufficient Wallet USDC",
+          detail: `Deposit amount exceeds your Spendable Wallet USDC ($${formatStroopsToUsdc(snapshot.usdcBalanceStroops, 2)}).`,
+        });
+        return;
+      }
+      busyActionRef.current = "ownerDeposit";
       setBusyAction("ownerDeposit");
       setBanner(null);
       try {
@@ -1163,14 +1299,16 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
           ),
         });
       } finally {
+        busyActionRef.current = null;
         setBusyAction(null);
       }
     },
-    [kit, smartAccountId, loadSnapshot, pushEvent]
+    [kit, smartAccountId, snapshot, loadSnapshot, pushEvent]
   );
 
   const ownerWithdrawAction = useCallback(
     async (amountUsdc: string) => {
+      if (busyActionRef.current) return;
       if (!kit || !kit.isConnected || kit.contractId !== smartAccountId) {
         setBanner({
           tone: "error",
@@ -1180,6 +1318,24 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
         });
         return;
       }
+      const parsedStroops = parseStrictPositiveStroops(amountUsdc);
+      if (!parsedStroops) {
+        setBanner({
+          tone: "error",
+          title: "Invalid Amount",
+          detail: "Enter a valid positive USDC amount (up to 7 decimal places).",
+        });
+        return;
+      }
+      if (snapshot && parsedStroops > snapshot.vaultBalanceStroops) {
+        setBanner({
+          tone: "error",
+          title: "Insufficient Vault Balance",
+          detail: `Withdrawal amount exceeds your Protected Vault ($${formatStroopsToUsdc(snapshot.vaultBalanceStroops, 2)}).`,
+        });
+        return;
+      }
+      busyActionRef.current = "ownerWithdraw";
       setBusyAction("ownerWithdraw");
       setBanner(null);
       try {
@@ -1214,45 +1370,99 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
           ),
         });
       } finally {
+        busyActionRef.current = null;
         setBusyAction(null);
       }
     },
-    [kit, smartAccountId, loadSnapshot, pushEvent]
+    [kit, smartAccountId, snapshot, loadSnapshot, pushEvent]
   );
 
   const ownerTransferAction = useCallback(
-    async (recipientAddress: string, amountUsdc: string): Promise<boolean> => {
+    async (
+      recipientAddress: string,
+      amount: string,
+      asset: "USDC" | "XLM" = "USDC"
+    ): Promise<boolean> => {
+      if (busyActionRef.current) return false;
       if (!kit || !kit.isConnected || kit.contractId !== smartAccountId) {
         setBanner({
           tone: "error",
           title: "Owner Passkey Required",
           detail:
-            "Sending USDC requires your biometric passkey approval. Reconnect your wallet first.",
+            `Sending ${asset} requires your biometric passkey approval. Reconnect your wallet first.`,
         });
         return false;
       }
+      const trimmedRecipient = recipientAddress.trim();
+      if (!isValidStellarRecipient(trimmedRecipient)) {
+        setBanner({
+          tone: "error",
+          title: "Invalid Recipient Address",
+          detail: "Enter a valid Stellar G..., C..., or M... address.",
+        });
+        return false;
+      }
+      if (trimmedRecipient === smartAccountId) {
+        setBanner({
+          tone: "error",
+          title: "Invalid Recipient Address",
+          detail: "Recipient cannot be your own passkey wallet.",
+        });
+        return false;
+      }
+      const parsedStroops = parseStrictPositiveStroops(amount);
+      if (!parsedStroops) {
+        setBanner({
+          tone: "error",
+          title: "Invalid Amount",
+          detail: `Enter a valid positive ${asset} amount (up to 7 decimal places).`,
+        });
+        return false;
+      }
+      const availableBalance =
+        asset === "XLM"
+          ? snapshot?.xlmBalanceStroops
+          : snapshot?.usdcBalanceStroops;
+      if (
+        snapshot &&
+        availableBalance !== undefined &&
+        parsedStroops > availableBalance
+      ) {
+        setBanner({
+          tone: "error",
+          title: `Insufficient ${asset} Balance`,
+          detail: `Amount exceeds your available ${asset} balance (${formatStroopsToUsdc(availableBalance, 2)} ${asset}).`,
+        });
+        return false;
+      }
+      busyActionRef.current = "ownerTransfer";
       setBusyAction("ownerTransfer");
       setBanner(null);
       try {
-        const res = await executeOwnerUsdcTransfer({
+        const res = await executeOwnerSacTransfer({
           kit,
           smartAccountId,
-          recipientAddress,
-          amountUsdc,
+          recipientAddress: trimmedRecipient,
+          amount,
+          asset,
         });
         setLastTxHash(res.txHash);
         await loadSnapshot(smartAccountId, kit);
         pushEvent({
           kind: "deposit_executed",
-          title: `Sent $${amountUsdc} USDC`,
+          title:
+            asset === "USDC" ? `Sent $${amount} USDC` : `Sent ${amount} XLM`,
           detail: `Sent from spendable wallet to ${shortAddress(res.recipientAddress)}.`,
           txHash: res.txHash,
           status: "success",
         });
         setBanner({
           tone: "success",
-          title: "Send USDC Complete",
-          detail: `Sent $${amountUsdc} USDC from your spendable wallet.`,
+          title: `Send ${asset} Complete`,
+          detail:
+            asset === "USDC"
+              ? `Sent $${amount} USDC from your spendable wallet.`
+              : `Sent ${amount} XLM from your spendable wallet ($0.00 User XLM fee).`,
           txHash: res.txHash,
         });
         return true;
@@ -1262,17 +1472,208 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
           title: "Transfer Failed",
           detail: sanitizeUiError(
             err,
-            "Could not send USDC. Verify recipient address, wallet balance, and passkey approval.",
+            `Could not send ${asset}. Verify recipient address, wallet balance, and passkey approval.`,
             "transfer"
           ),
         });
         return false;
       } finally {
+        busyActionRef.current = null;
         setBusyAction(null);
       }
     },
-    [kit, smartAccountId, loadSnapshot, pushEvent]
+    [kit, smartAccountId, snapshot, loadSnapshot, pushEvent]
   );
+
+  const enableSwapSessionAction = useCallback(
+    async (asset: "USDC" | "XLM"): Promise<boolean> => {
+      if (busyActionRef.current) return false;
+      if (!kit || !kit.isConnected || kit.contractId !== smartAccountId) {
+        setBanner({
+          tone: "error",
+          title: "Owner Passkey Required",
+          detail:
+            "Sign in with your passkey wallet once to unlock passkey-free swaps.",
+        });
+        return false;
+      }
+
+      busyActionRef.current = "enableSwapRule";
+      setBusyAction("enableSwapRule");
+      setBanner(null);
+      try {
+        const res = await installInstantSwapRule({
+          kit,
+          smartAccountId,
+          sessionPublicKey: sessionSigner.publicKey,
+          asset,
+        });
+        setLastTxHash(res.txHash);
+        await loadSnapshot(smartAccountId, kit);
+        pushEvent({
+          kind: "dual_rules_installed",
+          title: `Enabled Instant ${asset} Swaps`,
+          detail: `Authorized passkey-free ${asset} swaps for this browser session.`,
+          txHash: res.txHash,
+          status: "success",
+        });
+        setBanner({
+          tone: "success",
+          title: `Instant ${asset} Swaps Enabled`,
+          detail: `You can now swap ${asset} repeatedly with zero passkey prompts.`,
+          txHash: res.txHash,
+        });
+        return true;
+      } catch (err) {
+        setBanner({
+          tone: "error",
+          title: "Could Not Enable Instant Swaps",
+          detail: sanitizeUiError(
+            err,
+            `Could not authorize passkey-free ${asset} swaps right now.`,
+            "policy"
+          ),
+        });
+        return false;
+      } finally {
+        busyActionRef.current = null;
+        setBusyAction(null);
+      }
+    },
+    [kit, smartAccountId, sessionSigner.publicKey, loadSnapshot, pushEvent]
+  );
+
+  const swapAssetsAction = useCallback(
+    async (
+      direction: "xlm_to_usdc" | "usdc_to_xlm",
+      amountDecimal: string
+    ): Promise<boolean> => {
+      if (busyActionRef.current) return false;
+      const inAsset = direction === "xlm_to_usdc" ? "XLM" : "USDC";
+      const outAsset = direction === "xlm_to_usdc" ? "USDC" : "XLM";
+      if (!smartAccountId || !snapshot) {
+        setBanner({
+          tone: "error",
+          title: "Wallet Not Ready",
+          detail: "Load your wallet balances before swapping.",
+        });
+        return false;
+      }
+      if (!sessionSigner.secret) {
+        setBanner({
+          tone: "error",
+          title: "Session Not Ready",
+          detail: "Refresh the page to initialize your browser swap session.",
+        });
+        return false;
+      }
+      const parsedStroops = parseStrictPositiveStroops(amountDecimal);
+      if (!parsedStroops || parsedStroops < 100_000n) {
+        setBanner({
+          tone: "error",
+          title: "Invalid Swap Amount",
+          detail:
+            direction === "xlm_to_usdc"
+              ? "Minimum swap amount is 0.01 XLM."
+              : "Minimum swap amount is $0.01 USDC.",
+        });
+        return false;
+      }
+      const availableBalance =
+        direction === "xlm_to_usdc"
+          ? snapshot.xlmBalanceStroops
+          : snapshot.usdcBalanceStroops;
+      if (parsedStroops > availableBalance) {
+        setBanner({
+          tone: "error",
+          title: `Insufficient ${inAsset} to Swap`,
+          detail: `Swap amount exceeds your available ${inAsset} balance (${formatStroopsToUsdc(availableBalance, 2)} ${inAsset}).`,
+        });
+        return false;
+      }
+
+      let activeSwapRule =
+        direction === "usdc_to_xlm" ? snapshot.swapUsdcRule : snapshot.swapXlmRule;
+      if (!activeSwapRule && (!kit || !kit.isConnected || kit.contractId !== smartAccountId)) {
+        setBanner({
+          tone: "error",
+          title: "Passkey Sign-In Required",
+          detail: "Reconnect your passkey wallet before completing this swap.",
+        });
+        return false;
+      }
+
+      busyActionRef.current = "swapXlm";
+      setBusyAction("swapXlm");
+      setBanner(null);
+      try {
+        if (!activeSwapRule && kit) {
+          const installed = await installInstantSwapRule({
+            kit,
+            smartAccountId,
+            sessionPublicKey: sessionSigner.publicKey,
+            asset: inAsset,
+          });
+          activeSwapRule = installed.rule;
+        }
+        if (!activeSwapRule) {
+          throw new Error("Could not provision swap session authorization.");
+        }
+
+        const res = await executeSessionSwapAsset({
+          smartAccountId,
+          sessionSecret: sessionSigner.secret,
+          direction,
+          amountStroops: parsedStroops,
+          swapRule: activeSwapRule,
+        });
+        setLastTxHash(res.deliveryTxHash);
+        await loadSnapshot(smartAccountId, kit);
+        const title =
+          direction === "xlm_to_usdc"
+            ? `Converted ${res.swappedInFormatted} XLM to $${res.swappedOutFormatted} USDC`
+            : `Converted $${res.swappedInFormatted} USDC to ${res.swappedOutFormatted} XLM`;
+        pushEvent({
+          kind: "deposit_executed",
+          title,
+          detail: `Swapped via Stellar DEX with $0.00 User XLM fee.`,
+          txHash: res.deliveryTxHash,
+          status: "success",
+        });
+        setBanner({
+          tone: "success",
+          title,
+          detail: "Your Spendable Wallet USDC and Native XLM balances have been updated.",
+          txHash: res.deliveryTxHash,
+        });
+        return true;
+      } catch (err) {
+        setBanner({
+          tone: "error",
+          title: "Swap Failed",
+          detail: sanitizeUiError(
+            err,
+            `Could not convert ${inAsset} to ${outAsset} right now. Please try again.`,
+            "swap"
+          ),
+        });
+        return false;
+      } finally {
+        busyActionRef.current = null;
+        setBusyAction(null);
+      }
+    },
+    [kit, smartAccountId, snapshot, sessionSigner.publicKey, sessionSigner.secret, loadSnapshot, pushEvent]
+  );
+
+  const swapXlmToUsdcAction = useCallback(async (): Promise<boolean> => {
+    const availableXlmStroops = snapshot?.xlmBalanceStroops ?? 0n;
+    const xlmStr = formatStroopsToUsdc(availableXlmStroops, 7).replace(
+      /\.?0+$/,
+      ""
+    );
+    return swapAssetsAction("xlm_to_usdc", xlmStr || "0");
+  }, [snapshot?.xlmBalanceStroops, swapAssetsAction]);
 
   const clearFailedBridgeIntentAction = useCallback(() => {
     const cleared = smartAccountId
@@ -1340,6 +1741,7 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
         ephemeralPubKey: string;
         viewTag: string;
         stealthAddress: string;
+        recipientMainAddress?: string;
       };
     }): Promise<string | undefined> => {
       if (busyActionRef.current) return undefined;
@@ -1490,16 +1892,17 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
           () => loadSnapshot(smartAccountId, kit),
           () =>
             params.stealthAnnouncement
-              ? fetch("/api/veloce/session", {
+              ? fetch("/api/veloce/stealth-announcements", {
                   method: "POST",
                   headers: { "content-type": "application/json" },
                   body: JSON.stringify({
-                    action: "publish_stealth_announcement",
                     ephemeralPubKey: params.stealthAnnouncement.ephemeralPubKey,
                     viewTag: params.stealthAnnouncement.viewTag,
                     stealthAddress: params.stealthAnnouncement.stealthAddress,
                     burnTxHash: confirmedOutcome.txHash,
                     amountUsdc: params.amountUsdc,
+                    recipientMainAddress:
+                      params.stealthAnnouncement.recipientMainAddress,
                   }),
                 })
               : Promise.resolve(),
@@ -1648,6 +2051,9 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
         ownerDepositAction,
         ownerWithdrawAction,
         ownerTransferAction,
+        enableSwapSessionAction,
+        swapAssetsAction,
+        swapXlmToUsdcAction,
         routerBridgeAction,
         clearFailedBridgeIntentAction,
         resetBridgeModeStateAction,

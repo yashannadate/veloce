@@ -10,9 +10,12 @@ import {
   Fingerprint,
   Globe,
   KeyRound,
+  Landmark,
+  RefreshCw,
   Shield,
   ShieldAlert,
   ShieldCheck,
+  Wallet,
   Zap,
 } from "lucide-react";
 import { Badge } from "@astryxdesign/core/Badge";
@@ -41,50 +44,50 @@ interface LifecycleStep {
 const LIFECYCLE_STEPS: LifecycleStep[] = [
   {
     id: 0,
-    label: "1. Biometric Passkey Wallet",
-    headline: "Create a smart wallet with Face ID or Touch ID",
+    label: "1. Biometric Passkey Wallet & XLM Swap",
+    headline: "Biometric WebAuthn P-256 passkeys, $25 faucet & 1-tap XLM-to-USDC swap",
     plainEnglish:
-      "You tap Create Wallet once and approve a biometric prompt on your phone or laptop. There are zero 12-word recovery phrases or browser extensions.",
+      "Sign in with Face ID, Touch ID, Windows Hello, or device PIN - staying signed in across refreshes. Claim $25 Testnet USDC, check Spendable USDC and Native XLM balances, send USDC or XLM gaslessly, or convert XLM (> 0.1 XLM) into USDC in 1 tap.",
     underTheHood:
-      "Your device generates a hardware-backed WebAuthn P-256 credential tied to a programmable Stellar smart account. Only your biometric signature owns the wallet and vault.",
+      "Your device creates a hardware-backed WebAuthn P-256 keypair tied to your Soroban smart account (C...). Convert XLM to USDC queries live Horizon Testnet DEX strict-send paths and executes a passkey-authorized swap settled via USDC SAC.",
     zeroGasReason:
-      "Account deployment is sponsored by Veloce's relayer so you never need native XLM just to get started.",
+      "Wallet deploy, USDC/XLM transfers, faucet top-ups, and Stellar DEX XLM-to-USDC swaps are gas-sponsored with $0.00 User XLM.",
     activeNode: 0,
   },
   {
     id: 1,
-    label: "2. Policy-Protected Vault",
-    headline: "Lock spending rules into an on-chain firewall",
+    label: "2. Protected Savings Vault",
+    headline: "Isolate savings from spendable USDC with passkey-only withdrawals",
     plainEnglish:
-      "Before any automated transfer runs, your passkey locks a daily USDC spending cap, protected vault destination, and automatic expiration timer.",
+      "Keep everyday Spendable Wallet USDC and XLM ready for sends, swaps, and cross-chain transfers, while locking long-term savings inside your isolated Protected Vault.",
     underTheHood:
-      "Smart-account rules lock USDC transfers strictly to your Protected Vault within your chosen daily limit before expiry.",
+      "DemoVault tracks deposited USDC balances per smart account separately from everyday wallet tokens. Withdrawals enforce strict CEI balance checks and require direct biometric owner authorization.",
     zeroGasReason:
-      "Spending limit setup and pause actions are gas-sponsored with $0.00 User XLM.",
+      "Depositing to and withdrawing from your Protected Vault runs gaslessly for $0.00 User XLM.",
     activeNode: 1,
   },
   {
     id: 2,
-    label: "3. Protected Vault Execution",
-    headline: "Execute protected deposits while blocking unauthorized calls",
+    label: "3. On-Chain Spending Limits",
+    headline: "One-tap daily USDC caps that fail closed on unauthorized calls",
     plainEnglish:
-      "Approved vault deposits execute within your daily cap, while transfers to wrong recipients or token approvals fail immediately on-chain.",
+      "Enable a daily USDC spending limit and approved contact allowlist in one passkey confirmation. Unauthorized destinations and open token approvals fail immediately.",
     underTheHood:
-      "During validation, your smart account verifies every transfer parameter on-chain before funds move. Violations fail closed so balances and remaining limits stay intact.",
+      "RecipientCapPolicy verifies every authorized transfer against your remaining daily cap, expiry, and approved destination on-chain - rejecting approve() bypasses atomically.",
     zeroGasReason:
-      "Protected deposits are relayed cleanly for $0.00 User XLM, and you can pause limits anytime with one passkey tap.",
+      "Activating or pausing your daily spending limit runs with $0.00 User XLM, and you retain 1-tap instant pause control.",
     activeNode: 2,
   },
   {
     id: 3,
     label: "4. Cross-Chain & Stealth USDC Rails",
-    headline: "Send Stellar USDC to any Base Sepolia wallet or one-time stealth address",
+    headline: "Circle CCTP across Base, Ethereum, Arbitrum, Optimism & Polygon with stealth claiming",
     plainEnglish:
-      "Send USDC from Stellar to Base Sepolia with zero XLM - optionally paying a small service fee in USDC - and receive privately via one-time addresses unlocked locally.",
+      "Choose your destination network (Base Sepolia Domain 6 default), send USDC with automatic Base Sepolia delivery, toggle optional one-time stealth privacy, and claim incoming stealth payments extension-free.",
     underTheHood:
-      "VeloceRouter atomically pulls USDC and calls Circle TokenMessengerMinter (CCTP), FeeForwarder collects optional USDC service fees with signed quotes, and client-side secp256k1 stealth keys derive one-time 0x... claim addresses.",
+      "VeloceRouter & FeeForwarder initiate Stellar-side CCTP V2 burns (Domain 27 -> Domain 6), /api/veloce/settle-base executes MessageTransmitter::receiveMessage, and /api/veloce/claim-stealth sweeps stealth addresses via EIP-3009 signatures.",
     zeroGasReason:
-      "Every Stellar cross-chain transaction is relayed with $0.00 User XLM - either free sponsored or paid via an application-level USDC service fee.",
+      "Stellar sends and Base Sepolia stealth claims require $0.00 User XLM or destination ETH from the end user.",
     activeNode: 3,
   },
 ];
@@ -103,56 +106,59 @@ interface FirewallScenario {
 const FIREWALL_SCENARIOS: Record<FirewallScenarioId, FirewallScenario> = {
   valid: {
     id: "valid",
-    buttonLabel: "Valid Automated Vault Deposit ($2.00 USDC)",
-    actionSummary: "Session Key requests USDC transfer of $2.00 to Protected Vault",
+    buttonLabel: "Authorized Transfer Within Daily Limit ($2.00 USDC)",
+    actionSummary:
+      "Authorized Transfer requests $2.00 USDC within your Daily Spending Limit",
     outcomeTitle: "Approved & Settled Atomically",
     allowed: true,
     checks: [
       {
         label: "Transfers Only",
         passed: true,
-        detail: "Call matches direct USDC transfer - not an open approval",
+        detail: "Call matches an Authorized Transfer - not an open approval",
       },
       {
-        label: "Vault-Locked",
+        label: "Vault & Allowlist Locked",
         passed: true,
-        detail: "Destination strictly matches your Protected Vault",
+        detail: "Destination strictly matches approved Protected Vault allowlist",
       },
       {
-        label: "Within $100 Cap",
+        label: "Within $100 Daily Spending Limit",
         passed: true,
-        detail: "Cumulative usage stays under authorized allowance before expiry",
+        detail: "Cumulative usage stays under authorized Daily Spending Limit",
       },
     ],
   },
   wrong_recipient: {
     id: "wrong_recipient",
-    buttonLabel: "Unauthorized External Wallet Transfer ($5.00 USDC)",
-    actionSummary: "Compromised key tries to send $5.00 USDC to an external wallet",
-    outcomeTitle: "Blocked: Recipient does not match Protected Vault",
+    buttonLabel: "Unauthorized External Transfer ($5.00 USDC)",
+    actionSummary:
+      "Blocked attempt tries to bypass your Daily Spending Limit allowlist",
+    outcomeTitle: "Blocked: Recipient is not on your approved allowlist",
     allowed: false,
     checks: [
       {
         label: "Transfers Only",
         passed: true,
-        detail: "Function is a USDC transfer, proceeding to destination check",
+        detail: "Function is a USDC transfer, proceeding to allowlist check",
       },
       {
-        label: "Vault-Locked",
+        label: "Allowlist Guard",
         passed: false,
         detail: "Destination mismatch - blocked atomically on-chain",
       },
       {
-        label: "Balance & Cap Preserved",
+        label: "Balance & Daily Limit Preserved",
         passed: true,
-        detail: "Transaction fails closed; $0.00 moved and cap remains untouched",
+        detail: "Transaction fails closed; $0.00 moved and daily cap stays intact",
       },
     ],
   },
   approve_bypass: {
     id: "approve_bypass",
     buttonLabel: "Token Approval Bypass (approve())",
-    actionSummary: "Compromised key requests an unlimited USDC spending approval",
+    actionSummary:
+      "Untrusted request asks for an unlimited USDC spending approval outside Daily Spending Limit rules",
     outcomeTitle: "Blocked: Persistent token approvals are disabled",
     allowed: false,
     checks: [
@@ -164,7 +170,7 @@ const FIREWALL_SCENARIOS: Record<FirewallScenarioId, FirewallScenario> = {
       {
         label: "Fail-Closed Guardrail",
         passed: true,
-        detail: "Smart account authorization aborts before ledger state updates",
+        detail: "Smart account Daily Spending Limit aborts before ledger state updates",
       },
       {
         label: "Zero Allowance Leakage",
@@ -176,18 +182,19 @@ const FIREWALL_SCENARIOS: Record<FirewallScenarioId, FirewallScenario> = {
 };
 
 const PIPELINE_NODES = [
-  { label: "Biometric Passkey Wallet", icon: Fingerprint },
-  { label: "Protected Spending Vault", icon: ShieldCheck },
-  { label: "Protected Spending Limits", icon: KeyRound },
-  { label: "VeloceRouter · Stealth Rails", icon: Globe },
+  { label: "1. Biometric Passkey Wallet", icon: Fingerprint },
+  { label: "2. Protected Savings Vault", icon: ShieldCheck },
+  { label: "3. On-Chain Spending Limits", icon: KeyRound },
+  { label: "4. Cross-Chain & Stealth Rails", icon: Globe },
 ];
 
 export default function HowItWorksPage() {
-  const { openModal } = useVeloce();
+  const { smartAccountId } = useVeloce();
   const [stepIdx, setStepIdx] = useState<number>(0);
   const [scenarioId, setScenarioId] = useState<FirewallScenarioId>("valid");
   const [simVaultUsdc, setSimVaultUsdc] = useState<number>(2);
   const [simSpentUsdc, setSimSpentUsdc] = useState<number>(2);
+  void smartAccountId;
 
   const activeStep = LIFECYCLE_STEPS[stepIdx];
   const scenario = FIREWALL_SCENARIOS[scenarioId];
@@ -203,38 +210,39 @@ export default function HowItWorksPage() {
   return (
     <VeloceShell>
       {/* Section A - Hero */}
-      <VStack as="section" width="100%" className="bg-white py-14 sm:py-20">
+      <VStack as="section" width="100%" className="overflow-x-hidden bg-white py-12 sm:py-20">
         <VStack
           gap={6}
           align="start"
           className="mx-auto w-full max-w-[1220px] px-4 sm:px-6"
         >
-          <Badge variant="purple" label="Architecture Guide · Plain English" />
+          <Badge variant="purple" label="System Architecture" />
 
           <Heading
             level={1}
-            className="max-w-3xl text-[40px] font-normal leading-[1.12] tracking-[-0.03em] text-[#111113] sm:text-[52px]"
+            className="max-w-3xl text-3xl font-normal leading-[1.12] tracking-[-0.03em] text-[#111113] sm:text-[52px]"
           >
-            How Veloce protects and automates{" "}
+            How Veloce secures and moves{" "}
             <Text as="span" type="inherit" className="text-neutral-400">
-              every dollar on Stellar
+              every digital dollar
             </Text>
           </Heading>
 
           <Text className="max-w-2xl text-base leading-relaxed text-[#475569] sm:text-lg">
-            See how biometric passkeys, gas sponsorship, and smart-contract
-            spending guardrails work together - even if you are completely new to
-            wallets and smart accounts.
+            Explore how biometric passkeys, isolated savings vaults, on-chain
+            spending limits, and gasless cross-chain rails work together from
+            first sign-in to final settlement.
           </Text>
 
           <HStack gap={3} align="center" wrap="wrap">
             <VStack className="veloce-indigo">
               <Button
+                as={Link}
+                href="/wallet"
                 variant="primary"
                 size="lg"
-                label="Launch Live Wallet"
+                label="Open Wallet & Vault"
                 icon={<Fingerprint className="h-4 w-4" />}
-                onClick={() => openModal("passkey")}
               />
             </VStack>
             <Button
@@ -242,7 +250,7 @@ export default function HowItWorksPage() {
               href="/policy"
               variant="secondary"
               size="lg"
-              label="Open Spending Limits"
+              label="Configure Spending Limits"
             />
           </HStack>
         </VStack>
@@ -252,7 +260,7 @@ export default function HowItWorksPage() {
       <VStack
         as="section"
         width="100%"
-        className="border-y border-[#ECEEF2] bg-[#F4F3F8] py-16 sm:py-20"
+        className="overflow-x-hidden border-y border-[#ECEEF2] bg-[#F4F3F8] py-14 sm:py-20"
       >
         <VStack
           gap={8}
@@ -267,11 +275,11 @@ export default function HowItWorksPage() {
             </Text>
             <Heading
               level={2}
-              className="text-3xl font-normal leading-[1.12] tracking-[-0.03em] text-[#111113] sm:text-4xl"
+              className="text-2xl font-normal leading-[1.12] tracking-[-0.03em] text-[#111113] sm:text-4xl"
             >
-              Four steps from passkey sign-in{" "}
+              Four steps from biometric sign-in{" "}
               <Text as="span" type="inherit" className="text-neutral-400">
-                to automated safety
+                to cross-chain settlement
               </Text>
             </Heading>
           </VStack>
@@ -661,6 +669,165 @@ export default function HowItWorksPage() {
         </VStack>
       </VStack>
 
+      {/* Section C2 - Complete Platform Capabilities Breakdown */}
+      <VStack
+        as="section"
+        width="100%"
+        className="border-t border-[#ECEEF2] bg-white py-14 sm:py-18"
+      >
+        <VStack
+          gap={8}
+          className="mx-auto w-full max-w-[1220px] px-4 sm:px-6"
+        >
+          <VStack gap={2} className="max-w-2xl">
+            <Text
+              as="span"
+              className="text-[11px] font-semibold uppercase tracking-widest text-[#5E5CE6]"
+            >
+              COMPLETE CAPABILITIES
+            </Text>
+            <Heading
+              level={2}
+              className="text-2xl font-normal leading-[1.12] tracking-[-0.03em] text-[#111113] sm:text-4xl"
+            >
+              Everything built into{" "}
+              <Text as="span" type="inherit" className="text-neutral-400">
+                Veloce today
+              </Text>
+            </Heading>
+          </VStack>
+
+          <Grid columns={{ minWidth: 260, max: 2 }} gap={5} width="100%">
+            <Card padding={6} className="border-[#ECEEF2] bg-[#FAFAFC]">
+              <VStack gap={3} align="start">
+                <HStack align="center" justify="between" width="100%">
+                  <VStack
+                    align="center"
+                    justify="center"
+                    className="h-10 w-10 rounded-xl bg-[#F4F3F8] text-[#5E5CE6]"
+                  >
+                    <Wallet className="h-5 w-5" />
+                  </VStack>
+                  <Badge variant="green" label="Wallet & Vault" />
+                </HStack>
+                <Heading level={3} className="text-lg font-medium text-[#111113]">
+                  USDC &lt;-&gt; XLM Swap &amp; Gasless Transfers
+                </Heading>
+                <Text size="sm" className="leading-relaxed text-[#475569]">
+                  Track live Spendable USDC and Native XLM balances side by side,
+                  claim $25 Testnet USDC or 25 Testnet XLM from the faucet, send
+                  USDC or XLM gaslessly to any Stellar G.../C... address, or swap
+                  bidirectionally between USDC and XLM via live Stellar DEX.
+                </Text>
+                <Button
+                  as={Link}
+                  href="/wallet"
+                  variant="secondary"
+                  size="sm"
+                  label="Open Wallet & Vault"
+                  endContent={<ArrowRight className="h-3.5 w-3.5" />}
+                />
+              </VStack>
+            </Card>
+
+            <Card padding={6} className="border-[#ECEEF2] bg-[#FAFAFC]">
+              <VStack gap={3} align="start">
+                <HStack align="center" justify="between" width="100%">
+                  <VStack
+                    align="center"
+                    justify="center"
+                    className="h-10 w-10 rounded-xl bg-[#F4F3F8] text-[#5E5CE6]"
+                  >
+                    <RefreshCw className="h-5 w-5" />
+                  </VStack>
+                  <Badge variant="purple" label="Multi-Chain CCTP" />
+                </HStack>
+                <Heading level={3} className="text-lg font-medium text-[#111113]">
+                  Auto-Settled Cross-Chain &amp; Stealth Inbox
+                </Heading>
+                <Text size="sm" className="leading-relaxed text-[#475569]">
+                  Select from Base Sepolia (Domain 6 default), Ethereum Sepolia,
+                  Arbitrum Sepolia, OP Sepolia, and Polygon Amoy. Base Sepolia
+                  transfers settle automatically server-side, while Private Stealth
+                  Delivery pairs auto-scanning with 1-tap EIP-3009 claims.
+                </Text>
+                <Button
+                  as={Link}
+                  href="/transfers"
+                  variant="secondary"
+                  size="sm"
+                  label="Open Send & Receive"
+                  endContent={<ArrowRight className="h-3.5 w-3.5" />}
+                />
+              </VStack>
+            </Card>
+
+            <Card padding={6} className="border-[#ECEEF2] bg-[#FAFAFC]">
+              <VStack gap={3} align="start">
+                <HStack align="center" justify="between" width="100%">
+                  <VStack
+                    align="center"
+                    justify="center"
+                    className="h-10 w-10 rounded-xl bg-[#F4F3F8] text-[#5E5CE6]"
+                  >
+                    <Landmark className="h-5 w-5" />
+                  </VStack>
+                  <Badge variant="info" label="CEI + Guardrails" />
+                </HStack>
+                <Heading level={3} className="text-lg font-medium text-[#111113]">
+                  Protected Vault &amp; 1-Tap Daily Limits
+                </Heading>
+                <Text size="sm" className="leading-relaxed text-[#475569]">
+                  Move USDC smoothly between Spendable Wallet and Protected Vault,
+                  set single-prompt daily USDC caps and contact allowlists on-chain,
+                  and enforce strict CEI balance/address validation before signing.
+                </Text>
+                <Button
+                  as={Link}
+                  href="/policy"
+                  variant="secondary"
+                  size="sm"
+                  label="Open Spending Limits"
+                  endContent={<ArrowRight className="h-3.5 w-3.5" />}
+                />
+              </VStack>
+            </Card>
+
+            <Card padding={6} className="border-[#ECEEF2] bg-[#FAFAFC]">
+              <VStack gap={3} align="start">
+                <HStack align="center" justify="between" width="100%">
+                  <VStack
+                    align="center"
+                    justify="center"
+                    className="h-10 w-10 rounded-xl bg-[#F4F3F8] text-[#5E5CE6]"
+                  >
+                    <ShieldCheck className="h-5 w-5" />
+                  </VStack>
+                  <Badge variant="neutral" label="Activity & Proofs" />
+                </HStack>
+                <Heading level={3} className="text-lg font-medium text-[#111113]">
+                  Timestamped Activity &amp; Live Explorer Links
+                </Heading>
+                <Text size="sm" className="leading-relaxed text-[#475569]">
+                  Every faucet credit, XLM swap, vault transfer, stealth claim, and
+                  spending limit update logs to Activity automatically with signed
+                  amounts, category filters, BaseScan / Stellar Explorer links, and
+                  Circle attestation inspection.
+                </Text>
+                <Button
+                  as={Link}
+                  href="/activity"
+                  variant="secondary"
+                  size="sm"
+                  label="Open Activity"
+                  endContent={<ArrowRight className="h-3.5 w-3.5" />}
+                />
+              </VStack>
+            </Card>
+          </Grid>
+        </VStack>
+      </VStack>
+
       {/* Section D - 3-Card Architecture Summary + Bottom CTA */}
       <VStack
         as="section"
@@ -682,7 +849,7 @@ export default function HowItWorksPage() {
                   <Fingerprint className="h-5 w-5" />
                 </VStack>
                 <Heading level={3} className="text-lg font-medium text-[#111113]">
-                  Non-Custodial Passkeys
+                  Hardware-Backed Passkeys
                 </Heading>
                 <Text size="sm" className="leading-relaxed text-[#475569]">
                   Private biometric material stays inside your device hardware
@@ -701,11 +868,11 @@ export default function HowItWorksPage() {
                   <Globe className="h-5 w-5" />
                 </VStack>
                 <Heading level={3} className="text-lg font-medium text-[#111113]">
-                  Zero-XLM Cross-Chain &amp; Stealth
+                  Auto-Settled Cross-Chain &amp; Stealth
                 </Heading>
                 <Text size="sm" className="leading-relaxed text-[#475569]">
-                  Bridge Stellar USDC via VeloceRouter or FeeForwarder (USDC fee)
-                  to one-time Base Sepolia stealth addresses with $0.00 User XLM.
+                  Move USDC across chains with automatic Base Sepolia settlement,
+                  optional one-time stealth privacy, and extension-free claims.
                 </Text>
               </VStack>
             </Card>
@@ -720,11 +887,11 @@ export default function HowItWorksPage() {
                   <Shield className="h-5 w-5" />
                 </VStack>
                 <Heading level={3} className="text-lg font-medium text-[#111113]">
-                  Owner Instant Kill-Switch
+                  Instant One-Tap Pause &amp; Control
                 </Heading>
                 <Text size="sm" className="leading-relaxed text-[#475569]">
-                  Revoke all delegated session keys in one passkey confirmation
-                  while leaving every vaulted dollar intact.
+                  Pause active daily spending limits in one biometric tap
+                  while leaving every vaulted dollar completely intact.
                 </Text>
               </VStack>
             </Card>
@@ -768,7 +935,7 @@ export default function HowItWorksPage() {
                     href="/policy"
                     variant="secondary"
                     size="lg"
-                    label="Open Spending Limits"
+                    label="Configure Spending Limits"
                   />
                 </VStack>
               </HStack>

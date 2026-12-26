@@ -5,6 +5,7 @@ export type CctpChainKey =
   | "base-sepolia"
   | "arbitrum-sepolia"
   | "ethereum-sepolia"
+  | "op-sepolia"
   | "polygon-amoy";
 
 export interface CctpSourceChainConfig {
@@ -57,6 +58,16 @@ export const CCTP_SOURCE_CHAINS: Record<CctpChainKey, CctpSourceChainConfig> = {
     estimatedFinalitySeconds: 120,
     explorerTxBaseUrl: "https://sepolia.etherscan.io/tx/",
   },
+  "op-sepolia": {
+    key: "op-sepolia",
+    label: "OP Sepolia",
+    chainId: 11155420,
+    domainId: 2,
+    usdcAddress: "0x5fd84259d66Cd46123540766Be93DFE6D43130D7",
+    tokenMessengerV2: "0x8FE6B999Dc680CcFDD5Bf7EB0974218be2542DAA",
+    estimatedFinalitySeconds: 20,
+    explorerTxBaseUrl: "https://sepolia-optimism.etherscan.io/tx/",
+  },
   "polygon-amoy": {
     key: "polygon-amoy",
     label: "Polygon Amoy",
@@ -68,6 +79,37 @@ export const CCTP_SOURCE_CHAINS: Record<CctpChainKey, CctpSourceChainConfig> = {
     explorerTxBaseUrl: "https://amoy.polygonscan.com/tx/",
   },
 };
+
+export const CCTP_DESTINATION_CHAINS: CctpSourceChainConfig[] = [
+  CCTP_SOURCE_CHAINS["base-sepolia"],
+  CCTP_SOURCE_CHAINS["ethereum-sepolia"],
+  CCTP_SOURCE_CHAINS["arbitrum-sepolia"],
+  CCTP_SOURCE_CHAINS["op-sepolia"],
+  CCTP_SOURCE_CHAINS["polygon-amoy"],
+];
+
+export function getCctpExplorerName(chainKey: CctpChainKey): string {
+  switch (chainKey) {
+    case "base-sepolia":
+      return "BaseScan";
+    case "ethereum-sepolia":
+      return "Etherscan";
+    case "arbitrum-sepolia":
+      return "Arbiscan";
+    case "op-sepolia":
+      return "OP Etherscan";
+    case "polygon-amoy":
+      return "PolygonScan";
+  }
+}
+
+export function getCctpExplorerAddressUrl(
+  chainKey: CctpChainKey,
+  address: string
+): string {
+  const base = CCTP_SOURCE_CHAINS[chainKey].explorerTxBaseUrl.replace(/\/tx\/$/, "");
+  return `${base}/address/${address}#tokentxns`;
+}
 
 export type CctpAttestationState =
   | "pending_confirmations"

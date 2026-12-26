@@ -14,6 +14,7 @@ import { Grid } from "@astryxdesign/core/Grid";
 import { Heading } from "@astryxdesign/core/Heading";
 import { HStack } from "@astryxdesign/core/HStack";
 import { Section } from "@astryxdesign/core/Section";
+import { Selector } from "@astryxdesign/core/Selector";
 import { Switch } from "@astryxdesign/core/Switch";
 import { Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
@@ -34,10 +35,14 @@ import {
 import { VeloceShell } from "@/components/VeloceShell";
 import { useVeloce } from "@/components/VeloceProvider";
 import {
+  CCTP_DESTINATION_CHAINS,
   CCTP_SOURCE_CHAINS,
   STELLAR_TESTNET_CCTP_DOMAIN,
+  getCctpExplorerAddressUrl,
+  getCctpExplorerName,
   type BaseSepoliaDeliveryStatus,
   type CctpAttestationResult,
+  type CctpChainKey,
 } from "@/lib/cctp";
 import {
   DEFAULT_FEE_FORWARDER_BASE_FEE_STROOPS,
@@ -68,7 +73,22 @@ type PayQuoteResponse = SignedFeeQuote & {
 
 type TransferTab = "send" | "inbox";
 
+interface LocalStealthPaymentRecord {
+  id: string;
+  recipientMainAddress: string;
+  stealthAddress: string;
+  ephemeralPubKey: string;
+  viewTag: string;
+  amount: string;
+  stellarTxHash: string;
+  baseTxHash?: string;
+  timestamp: string;
+  claimed: boolean;
+  claimTxHash?: string;
+}
+
 const RECIPIENT_STEALTH_MAP_KEY = "veloce:stealth-recipient-bundles:v1";
+const STEALTH_PAYMENT_RECORDS_KEY = "veloce:stealth-payment-records:v1";
 const CLAIMED_STEALTH_TX_MAP_KEY = "veloce:claimed-stealth-txs:v1";
 const EVM_ADDRESS_REGEX = /^0x[a-fA-F0-9]{40}$/;
 const BASE_SEPOLIA_USDC_ADDRESS = CCTP_SOURCE_CHAINS["base-sepolia"]
@@ -138,6 +158,53 @@ function getOrCreateStealthBundleForEvm(evmAddress: string): StealthKeyBundle {
   return bundle;
 }
 
+function readLocalStealthRecords(): LocalStealthPaymentRecord[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(STEALTH_PAYMENT_RECORDS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? (parsed as LocalStealthPaymentRecord[])
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function upsertLocalStealthRecord(record: LocalStealthPaymentRecord): void {
+  if (typeof window === "undefined") return;
+  const list = readLocalStealthRecords();
+  const idx = list.findIndex(
+    (item) =>
+      item.stellarTxHash.toLowerCase() === record.stellarTxHash.toLowerCase() &&
+      item.stealthAddress.toLowerCase() === record.stealthAddress.toLowerCase()
+  );
+  const next =
+    idx >= 0
+      ? list.map((item, i) => (i === idx ? { ...item, ...record } : item))
+      : [record, ...list];
+  window.localStorage.setItem(
+    STEALTH_PAYMENT_RECORDS_KEY,
+    JSON.stringify(next.slice(0, 200))
+  );
+}
+
+function patchLocalStealthRecord(
+  filter: { stellarTxHash: string; stealthAddress: string },
+  patch: Partial<LocalStealthPaymentRecord>
+): void {
+  if (typeof window === "undefined") return;
+  const list = readLocalStealthRecords();
+  const next = list.map((item) =>
+    item.stellarTxHash.toLowerCase() === filter.stellarTxHash.toLowerCase() &&
+    item.stealthAddress.toLowerCase() === filter.stealthAddress.toLowerCase()
+      ? { ...item, ...patch }
+      : item
+  );
+  window.localStorage.setItem(STEALTH_PAYMENT_RECORDS_KEY, JSON.stringify(next));
+}
+
 function readClaimedTxMap(): Record<string, string> {
   if (typeof window === "undefined") return {};
   try {
@@ -205,6 +272,10 @@ async function signEip3009StealthClaim(params: {
   };
 }
 
+function delayMs(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 const MotionVStack = motion.create(VStack);
 
 export default function SendAndReceivePage() {
@@ -216,6 +287,7 @@ export default function SendAndReceivePage() {
     routerBridgeAction,
     clearFailedBridgeIntentAction,
     resetBridgeModeStateAction,
+    recordActivityEvent,
     isOwnerConnected,
     busyAction,
     openModal,
@@ -223,10 +295,13 @@ export default function SendAndReceivePage() {
 
   const [activeTab, setActiveTab] = useState<TransferTab>("send");
 
-  // Send Money state - single standard 0x... recipient input + 1-toggle privacy switch
+  // Destination CCTP chain (default: Base Sepolia Domain 6)
+  const [destChainKey, setDestChainKey] = useState<CctpChainKey>("base-sepolia");
+
+  // Send Money state - default Direct Base Sepolia (stealthEnabled = false)
   const [routerAmount, setRouterAmount] = useState("1");
   const [routerRecipient, setRouterRecipient] = useState("");
-  const [stealthEnabled, setStealthEnabled] = useState(true);
+  const [stealthEnabled, setStealthEnabled] = useState(false);
   const [showAdvancedOptions, setShowAdvancedOptions] = useState(false);
   const [routerMaxFee, setRouterMaxFee] = useState("0.01");
 
@@ -235,7 +310,7 @@ export default function SendAndReceivePage() {
   const [quoteLoading, setQuoteLoading] = useState(false);
   const [quoteError, setQuoteError] = useState<string | null>(null);
 
-  // Concise Receipt & Automatic Background Settlement state
+  // Concise Receipt & Awaiting Settlement state
   const [lastBridgeBurnHash, setLastBridgeBurnHash] = useState<string | null>(
     null
   );
@@ -247,9 +322,9 @@ export default function SendAndReceivePage() {
   >(null);
   const [lastBridgeAmount, setLastBridgeAmount] = useState<string | null>(null);
   const [lastBridgeStealthMode, setLastBridgeStealthMode] =
-    useState<boolean>(true);
-  const [cctpAttestation, setCctpAttestation] =
-    useState<CctpAttestationResult | null>(null);
+    useState<boolean>(false);
+  const [lastBridgeDestChain, setLastBridgeDestChain] =
+    useState<CctpChainKey>("base-sepolia");
   const [baseDelivery, setBaseDelivery] =
     useState<BaseSepoliaDeliveryStatus | null>(null);
   const [autoSettlingBase, setAutoSettlingBase] = useState(false);
@@ -257,22 +332,34 @@ export default function SendAndReceivePage() {
     null
   );
   const [settleNotice, setSettleNotice] = useState<string | null>(null);
-  const settledBurnHashRef = useRef<string | null>(null);
+  const isMountedRef = useRef(true);
+  const sendMutexRef = useRef(false);
+  const claimMutexRef = useRef(false);
 
-  // Receive Privately state (scan by Base Sepolia 0x... address + Claim to Wallet via server relayer)
+  // Receive Privately state (scan localStorage + /api/veloce/stealth-announcements + live Base Sepolia RPC)
   const [inboxWalletAddress, setInboxWalletAddress] = useState("");
   const [scanLoading, setScanLoading] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
   const [matchedPayments, setMatchedPayments] = useState<
     MatchedStealthPayment[]
   >([]);
-  const [totalAnnouncementsCount, setTotalAnnouncementsCount] = useState<
-    number | null
-  >(null);
+  const [liveStealthStatus, setLiveStealthStatus] = useState<
+    Record<string, BaseSepoliaDeliveryStatus>
+  >({});
+  const [totalCheckedCount, setTotalCheckedCount] = useState<number | null>(
+    null
+  );
   const [claimingId, setClaimingId] = useState<string | null>(null);
   const [claimedTxHashes, setClaimedTxHashes] = useState<
     Record<string, string>
   >({});
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const availableUsdcStroops = snapshot?.usdcBalanceStroops ?? 0n;
   const availableUsdcLabel = formatStroopsToUsdc(availableUsdcStroops, 2);
@@ -300,38 +387,148 @@ export default function SendAndReceivePage() {
   }, [routerAmount]);
 
   const scanStealthForWallet = useCallback(async (walletAddr: string) => {
-    if (!EVM_ADDRESS_REGEX.test(walletAddr.trim())) {
+    const normalizedInput = walletAddr.trim().toLowerCase();
+    if (!EVM_ADDRESS_REGEX.test(normalizedInput)) {
       setMatchedPayments([]);
       return;
     }
-    const existingBundle =
-      readStealthBundleMap()[walletAddr.trim().toLowerCase()];
+
+    const existingBundle = readStealthBundleMap()[normalizedInput];
     setScanError(null);
     setScanLoading(true);
+
     try {
-      const res = await fetch(
-        "/api/veloce/session?action=stealth-announcements",
-        { cache: "no-store" }
-      );
-      const json = (await res.json()) as {
+      // 1. Query dedicated server announcement endpoint + global announcements fallback
+      const [targetedRes, allSessionRes] = await Promise.all([
+        fetch(
+          `/api/veloce/stealth-announcements?recipientMainAddress=${encodeURIComponent(
+            normalizedInput
+          )}`,
+          { cache: "no-store" }
+        ),
+        fetch("/api/veloce/session?action=stealth-announcements", {
+          cache: "no-store",
+        }),
+      ]);
+
+      const targetedJson = (await targetedRes.json()) as {
+        ok?: boolean;
+        announcements?: StealthAnnouncementRecord[];
+      };
+      const allSessionJson = (await allSessionRes.json()) as {
         success?: boolean;
         data?: { announcements?: StealthAnnouncementRecord[] };
       };
-      if (!res.ok || !json.success || !json.data) {
-        throw new Error("Unable to scan incoming stealth payments.");
+
+      const serverDirectMatches = Array.isArray(targetedJson.announcements)
+        ? targetedJson.announcements
+        : [];
+      const allServerRows = Array.isArray(allSessionJson.data?.announcements)
+        ? allSessionJson.data.announcements
+        : [];
+
+      // 2. Query localStorage full stealth payment records matching recipientMainAddress
+      const localMatches: StealthAnnouncementRecord[] =
+        readLocalStealthRecords()
+          .filter(
+            (row) => row.recipientMainAddress.toLowerCase() === normalizedInput
+          )
+          .map((row) => ({
+            id: row.id,
+            ephemeralPubKey: row.ephemeralPubKey,
+            viewTag: row.viewTag,
+            stealthAddress: row.stealthAddress,
+            burnTxHash: row.stellarTxHash,
+            amountUsdc: row.amount,
+            timestamp: row.timestamp,
+            recipientMainAddress: row.recipientMainAddress,
+            baseTxHash: row.baseTxHash,
+            claimed: row.claimed,
+            claimTxHash: row.claimTxHash,
+          }));
+
+      // 3. Cryptographic view-tag scan using recipient's local stealth bundle (if present)
+      const cryptoMatches: MatchedStealthPayment[] = existingBundle
+        ? scanStealthAnnouncements({
+            announcements: [...serverDirectMatches, ...allServerRows, ...localMatches],
+            spendPubKey: existingBundle.spendPubKey,
+            viewPrivKey: existingBundle.viewPrivKey,
+          })
+        : [];
+
+      // 4. Merge and deduplicate all matches by burnTxHash + stealthAddress
+      const mergedMap = new Map<string, MatchedStealthPayment>();
+      const addRecord = (rec: StealthAnnouncementRecord) => {
+        const key = `${rec.burnTxHash.toLowerCase()}:${rec.stealthAddress.toLowerCase()}`;
+        const prev = mergedMap.get(key)?.announcement;
+        const combined: StealthAnnouncementRecord = {
+          ...(prev ?? rec),
+          ...rec,
+          baseTxHash: rec.baseTxHash || prev?.baseTxHash,
+          claimed: Boolean(rec.claimed || prev?.claimed || rec.claimTxHash || prev?.claimTxHash),
+          claimTxHash: rec.claimTxHash || prev?.claimTxHash,
+          recipientMainAddress:
+            rec.recipientMainAddress || prev?.recipientMainAddress || normalizedInput,
+        };
+        mergedMap.set(key, {
+          announcement: combined,
+          viewTagMatched: true,
+          stealthAddress: combined.stealthAddress,
+        });
+      };
+
+      for (const m of cryptoMatches) addRecord(m.announcement);
+      for (const r of serverDirectMatches) addRecord(r);
+      for (const r of localMatches) addRecord(r);
+
+      const mergedList = Array.from(mergedMap.values()).sort((a, b) =>
+        b.announcement.timestamp.localeCompare(a.announcement.timestamp)
+      );
+
+      setTotalCheckedCount(
+        Math.max(allServerRows.length, mergedList.length)
+      );
+      setMatchedPayments(mergedList);
+
+      // Sync persisted claimed hashes
+      const persistedClaims: Record<string, string> = { ...readClaimedTxMap() };
+      for (const m of mergedList) {
+        if (m.announcement.claimTxHash) {
+          persistedClaims[m.announcement.id] = m.announcement.claimTxHash;
+          saveClaimedTx(m.announcement.id, m.announcement.claimTxHash);
+        }
       }
-      const list = json.data.announcements ?? [];
-      setTotalAnnouncementsCount(list.length);
-      if (!existingBundle) {
-        setMatchedPayments([]);
-        return;
+      setClaimedTxHashes(persistedClaims);
+
+      // 5. Query live Base Sepolia USDC balance / Transfer logs for each matched stealthAddress
+      const statusEntries = await Promise.all(
+        mergedList.map(async (m) => {
+          try {
+            const res = await fetch(
+              `/api/veloce/session?action=base-sepolia-delivery&recipient=${encodeURIComponent(
+                m.stealthAddress
+              )}`,
+              { cache: "no-store" }
+            );
+            const json = (await res.json()) as {
+              success?: boolean;
+              data?: BaseSepoliaDeliveryStatus;
+            };
+            if (res.ok && json.success && json.data) {
+              return [m.stealthAddress.toLowerCase(), json.data] as const;
+            }
+          } catch {
+            // Non-fatal RPC status check fallback.
+          }
+          return null;
+        })
+      );
+
+      const nextStatusMap: Record<string, BaseSepoliaDeliveryStatus> = {};
+      for (const entry of statusEntries) {
+        if (entry) nextStatusMap[entry[0]] = entry[1];
       }
-      const matches = scanStealthAnnouncements({
-        announcements: list,
-        spendPubKey: existingBundle.spendPubKey,
-        viewPrivKey: existingBundle.viewPrivKey,
-      });
-      setMatchedPayments(matches);
+      setLiveStealthStatus(nextStatusMap);
     } catch {
       setScanError(
         "Could not scan incoming stealth payments right now. Please try again."
@@ -373,141 +570,6 @@ export default function SendAndReceivePage() {
     }, 180);
     return () => clearTimeout(timer);
   }, [isInboxAddressValid, trimmedInboxAddress, scanStealthForWallet]);
-
-  // Automatically verify attestation + settle Base Sepolia behind the scenes once Stellar burn confirms
-  useEffect(() => {
-    if (!lastBridgeBurnHash) return;
-    let active = true;
-    const onChainRecipient = lastBridgeOnChainRecipient;
-
-    const pollStatus = async () => {
-      try {
-        const irisRes = await fetch(
-          `/api/veloce/session?action=cctp&domain=${STELLAR_TESTNET_CCTP_DOMAIN}&txHash=${encodeURIComponent(
-            lastBridgeBurnHash
-          )}`,
-          { cache: "no-store" }
-        );
-        const irisJson = (await irisRes.json()) as {
-          success?: boolean;
-          data?: CctpAttestationResult;
-        };
-        if (active && irisRes.ok && irisJson.success && irisJson.data) {
-          setCctpAttestation(irisJson.data);
-
-          if (
-            irisJson.data.status === "complete" &&
-            irisJson.data.message &&
-            irisJson.data.attestation &&
-            irisJson.data.attestation !== "PENDING" &&
-            settledBurnHashRef.current !== lastBridgeBurnHash &&
-            !baseDelivery?.delivered
-          ) {
-            settledBurnHashRef.current = lastBridgeBurnHash;
-            setAutoSettlingBase(true);
-            setSettleNotice(null);
-            void fetch("/api/veloce/settle-base", {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify({
-                message: irisJson.data.message,
-                attestation: irisJson.data.attestation,
-                recipient: onChainRecipient,
-              }),
-            })
-              .then(async (settleRes) => {
-                const settleJson = (await settleRes.json()) as {
-                  ok?: boolean;
-                  txHash?: string;
-                  alreadySettled?: boolean;
-                  reason?: string;
-                };
-                if (!active) return;
-                if (settleJson.ok && settleJson.txHash) {
-                  setAutoSettledTxHash(settleJson.txHash);
-                  const sentFmt = Number(
-                    lastBridgeAmount || routerAmount || "1"
-                  ).toFixed(2);
-                  setBanner({
-                    tone: "success",
-                    title: `Sent $${sentFmt} USDC to Base Sepolia!`,
-                    detail: "Cross-chain transfer confirmed on Base Sepolia.",
-                  });
-                } else if (settleJson.ok && settleJson.alreadySettled) {
-                  const sentFmt = Number(
-                    lastBridgeAmount || routerAmount || "1"
-                  ).toFixed(2);
-                  setBanner({
-                    tone: "success",
-                    title: `Sent $${sentFmt} USDC to Base Sepolia!`,
-                    detail:
-                      settleJson.reason ||
-                      "Transfer confirmed on Base Sepolia.",
-                  });
-                } else {
-                  setSettleNotice(
-                    settleJson.reason ||
-                      "Base Sepolia auto-settlement relayer is unavailable; track progress on BaseScan."
-                  );
-                }
-              })
-              .catch(() => {
-                if (!active) return;
-                setSettleNotice(
-                  "Base Sepolia auto-settlement relayer is temporarily unavailable; track progress on BaseScan."
-                );
-              })
-              .finally(() => {
-                if (active) setAutoSettlingBase(false);
-              });
-          }
-        }
-      } catch {
-        // Retry automatically on next poll tick.
-      }
-
-      if (onChainRecipient && EVM_ADDRESS_REGEX.test(onChainRecipient)) {
-        try {
-          const baseRes = await fetch(
-            `/api/veloce/session?action=base-sepolia-delivery&recipient=${encodeURIComponent(
-              onChainRecipient
-            )}`,
-            { cache: "no-store" }
-          );
-          const baseJson = (await baseRes.json()) as {
-            success?: boolean;
-            data?: BaseSepoliaDeliveryStatus;
-          };
-          if (active && baseRes.ok && baseJson.success && baseJson.data) {
-            setBaseDelivery(baseJson.data);
-          }
-        } catch {
-          // Non-fatal Base Sepolia RPC poll retry.
-        }
-      }
-    };
-
-    void pollStatus();
-    const intervalId = window.setInterval(() => {
-      if (cctpAttestation?.status === "complete" && baseDelivery?.delivered) {
-        return;
-      }
-      void pollStatus();
-    }, 4500);
-
-    return () => {
-      active = false;
-      window.clearInterval(intervalId);
-    };
-  }, [
-    lastBridgeBurnHash,
-    lastBridgeOnChainRecipient,
-    lastBridgeAmount,
-    routerAmount,
-    cctpAttestation?.status,
-    baseDelivery?.delivered,
-    setBanner,
-  ]);
 
   // Fetch live USDC service fee quote when FeeForwarder mode is enabled
   useEffect(() => {
@@ -648,73 +710,250 @@ export default function SendAndReceivePage() {
     };
   }, [validQuoteAmount, useFeeForwarder, displayedQuote]);
 
-  async function handleInitiateOutboundBridge() {
-    if (!isRecipientValid) return;
-
-    let derived: DerivedStealthPayment | null = null;
-    if (stealthEnabled) {
-      const bundle = getOrCreateStealthBundleForEvm(trimmedRecipient);
-      derived = deriveStealthAddress(bundle.metaAddress);
-    }
-
-    const effectiveRecipient = derived ? derived.stealthAddress : trimmedRecipient;
-
-    settledBurnHashRef.current = null;
-    setCctpAttestation(null);
-    setBaseDelivery(null);
-    setAutoSettlingBase(false);
-    setAutoSettledTxHash(null);
+  async function awaitFullBaseSepoliaSettlement(params: {
+    burnTxHash: string;
+    onChainRecipient: string;
+    amountFmt: string;
+    isStealth: boolean;
+  }) {
+    setAutoSettlingBase(true);
     setSettleNotice(null);
+    try {
+      for (let attempt = 0; attempt < 22; attempt += 1) {
+        if (!isMountedRef.current) return;
 
-    const confirmedHash = await routerBridgeAction({
-      amountUsdc: routerAmount,
-      recipientEvmAddress: effectiveRecipient,
-      maxCctpFeeUsdc: routerMaxFee,
-      useFeeForwarder,
-      quote: useFeeForwarder ? displayedQuote ?? undefined : undefined,
-      stealthAnnouncement: derived
-        ? {
-            ephemeralPubKey: derived.ephemeralPubKey,
-            viewTag: derived.viewTag,
-            stealthAddress: derived.stealthAddress,
+        const irisRes = await fetch(
+          `/api/veloce/session?action=cctp&domain=${STELLAR_TESTNET_CCTP_DOMAIN}&txHash=${encodeURIComponent(
+            params.burnTxHash
+          )}`,
+          { cache: "no-store" }
+        );
+        const irisJson = (await irisRes.json()) as {
+          success?: boolean;
+          data?: CctpAttestationResult;
+        };
+
+        if (
+          irisRes.ok &&
+          irisJson.success &&
+          irisJson.data?.status === "complete" &&
+          irisJson.data.message &&
+          irisJson.data.attestation &&
+          irisJson.data.attestation !== "PENDING"
+        ) {
+          const settleRes = await fetch("/api/veloce/settle-base", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              message: irisJson.data.message,
+              attestation: irisJson.data.attestation,
+              recipient: params.onChainRecipient,
+            }),
+          });
+          const settleJson = (await settleRes.json()) as {
+            ok?: boolean;
+            txHash?: string;
+            alreadySettled?: boolean;
+            reason?: string;
+          };
+
+          if (settleJson.ok && settleJson.txHash) {
+            if (!isMountedRef.current) return;
+            setAutoSettledTxHash(settleJson.txHash);
+
+            if (params.isStealth) {
+              patchLocalStealthRecord(
+                {
+                  stellarTxHash: params.burnTxHash,
+                  stealthAddress: params.onChainRecipient,
+                },
+                { baseTxHash: settleJson.txHash }
+              );
+              await fetch("/api/veloce/stealth-announcements", {
+                method: "PATCH",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  burnTxHash: params.burnTxHash,
+                  stealthAddress: params.onChainRecipient,
+                  baseTxHash: settleJson.txHash,
+                }),
+              }).catch(() => undefined);
+            }
+
+            setBanner({
+              tone: "success",
+              title: `Sent $${params.amountFmt} USDC to Base Sepolia!`,
+              detail: "Delivered on Base Sepolia and verified.",
+            });
+            return;
           }
-        : undefined,
-    });
 
-    if (confirmedHash) {
-      const sentFmt = Number(routerAmount).toFixed(2);
-      setLastBridgeBurnHash(confirmedHash);
-      setLastBridgeOnChainRecipient(effectiveRecipient);
-      setLastBridgeDisplayRecipient(trimmedRecipient);
-      setLastBridgeAmount(sentFmt);
-      setLastBridgeStealthMode(stealthEnabled);
-      setBanner({
-        tone: "success",
-        title: `Sent $${sentFmt} USDC to Base Sepolia!`,
-        detail: "Stellar transfer confirmed; Base Sepolia settlement updating now.",
-        txHash: confirmedHash,
-      });
-      if (stealthEnabled) {
-        setInboxWalletAddress(trimmedRecipient);
-        setTimeout(() => {
-          void scanStealthForWallet(trimmedRecipient);
-        }, 350);
+          if (settleJson.ok && settleJson.alreadySettled) {
+            const baseRes = await fetch(
+              `/api/veloce/session?action=base-sepolia-delivery&recipient=${encodeURIComponent(
+                params.onChainRecipient
+              )}`,
+              { cache: "no-store" }
+            );
+            const baseJson = (await baseRes.json()) as {
+              success?: boolean;
+              data?: BaseSepoliaDeliveryStatus;
+            };
+            if (baseRes.ok && baseJson.success && baseJson.data) {
+              setBaseDelivery(baseJson.data);
+            }
+            setBanner({
+              tone: "success",
+              title: `Sent $${params.amountFmt} USDC to Base Sepolia!`,
+              detail: "Delivered on Base Sepolia.",
+            });
+            return;
+          }
+
+          setSettleNotice(
+            settleJson.reason ||
+              "Base Sepolia relayer could not complete settlement automatically."
+          );
+          return;
+        }
+
+        await delayMs(3500);
+      }
+
+      setSettleNotice(
+        "Circle attestation is taking longer than usual. Check Activity or BaseScan shortly."
+      );
+    } catch {
+      setSettleNotice(
+        "Network interrupted while waiting for Base Sepolia confirmation. Inspect status on BaseScan."
+      );
+    } finally {
+      if (isMountedRef.current) {
+        setAutoSettlingBase(false);
       }
     }
   }
 
+  async function handleInitiateOutboundBridge() {
+    if (sendMutexRef.current) return;
+    if (destChainKey !== "base-sepolia") {
+      setBanner({
+        tone: "info",
+        title: "Switch to Base Sepolia (Domain 6)",
+        detail: `${CCTP_SOURCE_CHAINS[destChainKey].label} metadata is ready, while deployed Testnet router settlement currently targets Base Sepolia (Domain 6).`,
+      });
+      return;
+    }
+    if (!isRecipientValid || parsedAmountStroops === null || exceedsAvailableBalance) {
+      return;
+    }
+
+    sendMutexRef.current = true;
+    try {
+      const normalizedMainRecipient = trimmedRecipient.toLowerCase();
+      let derived: DerivedStealthPayment | null = null;
+      if (stealthEnabled) {
+        const bundle = getOrCreateStealthBundleForEvm(normalizedMainRecipient);
+        derived = deriveStealthAddress(bundle.metaAddress);
+      }
+
+      const effectiveRecipient = derived ? derived.stealthAddress : trimmedRecipient;
+      const sentFmt = Number(routerAmount).toFixed(2);
+
+      setBaseDelivery(null);
+      setAutoSettlingBase(false);
+      setAutoSettledTxHash(null);
+      setSettleNotice(null);
+
+      const confirmedHash = await routerBridgeAction({
+        amountUsdc: routerAmount,
+        recipientEvmAddress: effectiveRecipient,
+        maxCctpFeeUsdc: routerMaxFee,
+        useFeeForwarder,
+        quote: useFeeForwarder ? displayedQuote ?? undefined : undefined,
+        stealthAnnouncement: derived
+          ? {
+              ephemeralPubKey: derived.ephemeralPubKey,
+              viewTag: derived.viewTag,
+              stealthAddress: derived.stealthAddress,
+              recipientMainAddress: normalizedMainRecipient,
+            }
+          : undefined,
+      });
+
+      if (confirmedHash) {
+        const nowIso = new Date().toISOString();
+        setLastBridgeBurnHash(confirmedHash);
+        setLastBridgeOnChainRecipient(effectiveRecipient);
+        setLastBridgeDisplayRecipient(trimmedRecipient);
+        setLastBridgeAmount(sentFmt);
+        setLastBridgeStealthMode(stealthEnabled);
+        setLastBridgeDestChain(destChainKey);
+
+        if (stealthEnabled && derived) {
+          upsertLocalStealthRecord({
+            id: `${confirmedHash}:${derived.stealthAddress.toLowerCase()}`,
+            recipientMainAddress: normalizedMainRecipient,
+            stealthAddress: derived.stealthAddress,
+            ephemeralPubKey: derived.ephemeralPubKey,
+            viewTag: derived.viewTag,
+            amount: sentFmt,
+            stellarTxHash: confirmedHash,
+            timestamp: nowIso,
+            claimed: false,
+          });
+
+          await fetch("/api/veloce/stealth-announcements", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              recipientMainAddress: normalizedMainRecipient,
+              stealthAddress: derived.stealthAddress,
+              ephemeralPubKey: derived.ephemeralPubKey,
+              viewTag: derived.viewTag,
+              amountUsdc: sentFmt,
+              burnTxHash: confirmedHash,
+              timestamp: nowIso,
+              claimed: false,
+            }),
+          }).catch(() => undefined);
+
+          setInboxWalletAddress(trimmedRecipient);
+        }
+
+        // Await full Circle attestation + Base Sepolia settlement before completing!
+        await awaitFullBaseSepoliaSettlement({
+          burnTxHash: confirmedHash,
+          onChainRecipient: effectiveRecipient,
+          amountFmt: sentFmt,
+          isStealth: stealthEnabled,
+        });
+
+        if (stealthEnabled) {
+          void scanStealthForWallet(trimmedRecipient);
+        }
+      }
+    } finally {
+      sendMutexRef.current = false;
+    }
+  }
+
   async function handleClaimStealthToWallet(match: MatchedStealthPayment) {
+    if (claimMutexRef.current) return;
     if (!activeInboxBundle || !isInboxAddressValid) {
-      setScanError("Enter your valid Base Sepolia 0x... wallet address first.");
+      setScanError(
+        "No matching local claim key was found in this browser for this address."
+      );
       return;
     }
 
     const claimUnits = parseEvmUsdcUnits(match.announcement.amountUsdc);
     if (!claimUnits) {
-      setScanError("Invalid USDC claim amount on this stealth announcement.");
+      setScanError("Invalid USDC claim amount on this stealth payment.");
       return;
     }
 
+    claimMutexRef.current = true;
     setScanError(null);
     setClaimingId(match.announcement.id);
     try {
@@ -756,20 +995,51 @@ export default function SendAndReceivePage() {
       };
 
       if (!res.ok || !json.ok || !json.txHash) {
-        setScanError(
-          json.reason || "Could not sweep this stealth payment to your wallet yet."
-        );
+        const msg =
+          json.reason || "Could not sweep this stealth payment to your wallet yet.";
+        setScanError(msg);
+        setBanner({
+          tone: "error",
+          title: "Claim Failed",
+          detail: msg,
+        });
         return;
       }
 
       saveClaimedTx(match.announcement.id, json.txHash);
+      patchLocalStealthRecord(
+        {
+          stellarTxHash: match.announcement.burnTxHash,
+          stealthAddress: match.stealthAddress,
+        },
+        { claimed: true, claimTxHash: json.txHash }
+      );
+      await fetch("/api/veloce/stealth-announcements", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          burnTxHash: match.announcement.burnTxHash,
+          stealthAddress: match.stealthAddress,
+          claimed: true,
+          claimTxHash: json.txHash,
+        }),
+      }).catch(() => undefined);
+
       setClaimedTxHashes((prev) => ({
         ...prev,
         [match.announcement.id]: json.txHash as string,
       }));
+      const claimedFmt = Number(match.announcement.amountUsdc).toFixed(2);
+      await recordActivityEvent({
+        kind: "cctp_resumed",
+        title: `Claimed $${claimedFmt} USDC (Stealth)`,
+        detail: `Claimed private transfer to ${shortAddress(trimmedInboxAddress, 6, 4)} on Base Sepolia.`,
+        txHash: json.txHash,
+        status: "success",
+      });
       setBanner({
         tone: "success",
-        title: `Claimed $${Number(match.announcement.amountUsdc).toFixed(2)} USDC!`,
+        title: `Claimed $${claimedFmt} USDC!`,
         detail: `Delivered directly to ${shortAddress(trimmedInboxAddress, 6, 4)} on Base Sepolia.`,
       });
     } catch (err) {
@@ -779,13 +1049,25 @@ export default function SendAndReceivePage() {
           : "Could not claim this private payment right now."
       );
     } finally {
+      claimMutexRef.current = false;
       setClaimingId(null);
     }
   }
 
-  const isSendingBridge = busyAction === "routerBridge";
+  const isSendingOrSettling =
+    busyAction === "routerBridge" || autoSettlingBase;
   const settledBaseTxHash = autoSettledTxHash || baseDelivery?.mintTxHash || null;
   const isBaseDelivered = Boolean(settledBaseTxHash || baseDelivery?.delivered);
+
+  const selectedChain = CCTP_SOURCE_CHAINS[destChainKey];
+  const isBaseSepoliaSelected = destChainKey === "base-sepolia";
+  const destinationOptions = CCTP_DESTINATION_CHAINS.map((c) => ({
+    value: c.key,
+    label: `${c.label} (Domain ${c.domainId})`,
+  }));
+
+  const receiptChain = CCTP_SOURCE_CHAINS[lastBridgeDestChain];
+  const receiptExplorerName = getCctpExplorerName(lastBridgeDestChain);
 
   const hasBridgeErrorBanner =
     banner?.tone === "error" || banner?.title === "Bridge Outcome Unknown";
@@ -890,30 +1172,65 @@ export default function SendAndReceivePage() {
 
               {activeTab === "send" ? (
                 <VStack gap={5} width="100%">
-                  {/* Route Summary Strip */}
-                  <HStack
-                    align="center"
-                    justify="between"
-                    wrap="wrap"
-                    gap={2}
-                    width="100%"
-                    className="rounded-2xl border border-[#E9E9EE] bg-[#F8F9FA] px-4 py-2.5"
-                  >
-                    <HStack align="center" gap={2}>
-                      <Text size="xsm" weight="medium" className="text-[#111113]">
-                        Stellar
-                      </Text>
-                      <ArrowRight className="h-3.5 w-3.5 text-[#475569]" />
-                      <Text size="xsm" weight="medium" className="text-[#111113]">
-                        Base Sepolia
-                      </Text>
-                    </HStack>
-                    <Badge
-                      variant="green"
-                      label="$0.00 User XLM"
-                      icon={<Fuel className="h-3 w-3" />}
+                  {/* Destination Network Selector + Route Summary Strip */}
+                  <VStack gap={3} width="100%">
+                    <Selector
+                      label="Destination Network"
+                      options={destinationOptions}
+                      value={destChainKey}
+                      onChange={(val) => {
+                        if (val && val in CCTP_SOURCE_CHAINS) {
+                          setDestChainKey(val as CctpChainKey);
+                        }
+                      }}
+                      width="100%"
                     />
-                  </HStack>
+
+                    <HStack
+                      align="center"
+                      justify="between"
+                      wrap="wrap"
+                      gap={2}
+                      width="100%"
+                      className="rounded-2xl border border-[#E9E9EE] bg-[#F8F9FA] px-4 py-2.5"
+                    >
+                      <HStack align="center" gap={2} wrap="wrap">
+                        <Text size="xsm" weight="medium" className="text-[#111113]">
+                          Stellar
+                        </Text>
+                        <ArrowRight className="h-3.5 w-3.5 text-[#475569]" />
+                        <Text size="xsm" weight="medium" className="text-[#111113]">
+                          {selectedChain.label} (Domain {selectedChain.domainId})
+                        </Text>
+                      </HStack>
+                      <Badge
+                        variant="green"
+                        label="$0.00 User XLM"
+                        icon={<Fuel className="h-3 w-3" />}
+                      />
+                    </HStack>
+
+                    {!isBaseSepoliaSelected && (
+                      <HStack
+                        align="center"
+                        justify="between"
+                        wrap="wrap"
+                        gap={3}
+                        width="100%"
+                        className="rounded-2xl border border-indigo-100 bg-[#F4F3F8] p-3.5"
+                      >
+                        <Text size="xsm" className="min-w-0 flex-1 text-[#475569]">
+                          {selectedChain.label} (Domain {selectedChain.domainId}) CCTP config &amp; explorer tracking are active. Live Stellar Testnet router settlement currently targets Base Sepolia (Domain 6).
+                        </Text>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          label="Use Base Sepolia"
+                          onClick={() => setDestChainKey("base-sepolia")}
+                        />
+                      </HStack>
+                    )}
+                  </VStack>
 
                   {/* Amount Input + Quick-Select Pills */}
                   <Card
@@ -1023,7 +1340,7 @@ export default function SendAndReceivePage() {
                       className="rounded-2xl border border-[#E9E9EE] bg-[#F8F9FA]"
                     >
                       <Switch
-                        label="Private Stealth Delivery (Recommended)"
+                        label="Private Stealth Delivery"
                         description={
                           stealthEnabled
                             ? "Converts destination into a fresh one-time 0x stealth address so observers cannot link this payment to the recipient's main wallet."
@@ -1173,13 +1490,16 @@ export default function SendAndReceivePage() {
                     <Button
                       variant="primary"
                       label={
-                        isSendingBridge
+                        busyAction === "routerBridge"
                           ? "Confirm with Passkey..."
-                          : "Send USDC"
+                          : autoSettlingBase
+                            ? `Settling on ${selectedChain.label}...`
+                            : "Send USDC"
                       }
-                      isLoading={isSendingBridge}
+                      isLoading={isSendingOrSettling}
                       isDisabled={
-                        isSendingBridge ||
+                        isSendingOrSettling ||
+                        !isBaseSepoliaSelected ||
                         !isRecipientValid ||
                         parsedAmountStroops === null ||
                         exceedsAvailableBalance ||
@@ -1244,10 +1564,8 @@ export default function SendAndReceivePage() {
                             variant={isBaseDelivered ? "green" : "blue"}
                             label={
                               isBaseDelivered
-                                ? "Delivered"
-                                : autoSettlingBase || cctpAttestation?.status === "complete"
-                                  ? "Settling on Base Sepolia..."
-                                  : "Confirming (~15-20s)"
+                                ? `Delivered on ${receiptChain.label}`
+                                : `Settling on ${receiptChain.label}...`
                             }
                           />
                         </HStack>
@@ -1330,15 +1648,18 @@ export default function SendAndReceivePage() {
                               <a
                                 href={
                                   settledBaseTxHash
-                                    ? `https://sepolia.basescan.org/tx/${settledBaseTxHash}`
-                                    : `https://sepolia.basescan.org/address/${lastBridgeOnChainRecipient}#tokentxns`
+                                    ? `${receiptChain.explorerTxBaseUrl}${settledBaseTxHash}`
+                                    : getCctpExplorerAddressUrl(
+                                        lastBridgeDestChain,
+                                        lastBridgeOnChainRecipient
+                                      )
                                 }
                                 target="_blank"
                                 rel="noreferrer"
                                 className="inline-flex items-center gap-1 text-xs font-medium text-[#5E5CE6] no-underline hover:underline"
                               >
                                 <Text as="span" type="inherit">
-                                  BaseScan ↗
+                                  {receiptExplorerName} ↗
                                 </Text>
                                 <ExternalLink className="h-3 w-3" />
                               </a>
@@ -1350,7 +1671,7 @@ export default function SendAndReceivePage() {
                 </VStack>
               ) : (
                 <VStack gap={5} width="100%">
-                  {/* Receive Privately - Zero Extension Required */}
+                  {/* Receive Privately - Persistent + Live Base Sepolia Scan */}
                   <Card
                     padding={4}
                     variant="muted"
@@ -1388,7 +1709,7 @@ export default function SendAndReceivePage() {
                       <Button
                         variant="primary"
                         size="sm"
-                        label="Scan Stealth Payments"
+                        label="Refresh"
                         icon={<RefreshCw className="h-3.5 w-3.5" />}
                         isLoading={scanLoading}
                         isDisabled={!isInboxAddressValid}
@@ -1419,10 +1740,9 @@ export default function SendAndReceivePage() {
                         </Text>
                         <Text size="xsm" className="text-[#475569]">
                           {scanLoading
-                            ? "Scanning for incoming stealth payments..."
-                            : isInboxAddressValid &&
-                                totalAnnouncementsCount !== null
-                              ? `Checked ${totalAnnouncementsCount} transfers for ${shortAddress(trimmedInboxAddress, 6, 4)}.`
+                            ? "Scanning saved stealth records & Base Sepolia..."
+                            : isInboxAddressValid && totalCheckedCount !== null
+                              ? `Checked ${totalCheckedCount} transfers for ${shortAddress(trimmedInboxAddress, 6, 4)}.`
                               : "Enter your Base Sepolia 0x... address above to scan."}
                         </Text>
                       </VStack>
@@ -1453,9 +1773,17 @@ export default function SendAndReceivePage() {
                       <VStack gap={3} width="100%">
                         {matchedPayments.map((match) => {
                           const claimTxHash =
-                            claimedTxHashes[match.announcement.id];
+                            claimedTxHashes[match.announcement.id] ||
+                            match.announcement.claimTxHash;
+                          const isClaimed = Boolean(
+                            claimTxHash || match.announcement.claimed
+                          );
                           const isClaimingThis =
                             claimingId === match.announcement.id;
+                          const liveStatus =
+                            liveStealthStatus[
+                              match.stealthAddress.toLowerCase()
+                            ];
                           return (
                             <Card
                               key={match.announcement.id}
@@ -1478,9 +1806,9 @@ export default function SendAndReceivePage() {
                                     USDC
                                   </Text>
                                   <Badge
-                                    variant={claimTxHash ? "green" : "blue"}
+                                    variant={isClaimed ? "green" : "blue"}
                                     label={
-                                      claimTxHash ? "Claimed" : "Ready to Claim"
+                                      isClaimed ? "Claimed" : "Ready to Claim"
                                     }
                                     icon={<CheckCircle2 className="h-3 w-3" />}
                                   />
@@ -1495,6 +1823,9 @@ export default function SendAndReceivePage() {
                                   <VStack gap={0.5} className="min-w-0 flex-1">
                                     <Text size="xsm" className="text-[#475569]">
                                       Stealth Destination
+                                      {liveStatus
+                                        ? ` · On-chain: $${liveStatus.balanceUsdc} USDC`
+                                        : ""}
                                     </Text>
                                     <Text
                                       size="xsm"
@@ -1507,7 +1838,9 @@ export default function SendAndReceivePage() {
                                     href={
                                       claimTxHash
                                         ? `https://sepolia.basescan.org/tx/${claimTxHash}`
-                                        : `https://sepolia.basescan.org/address/${match.stealthAddress}`
+                                        : match.announcement.baseTxHash
+                                          ? `https://sepolia.basescan.org/tx/${match.announcement.baseTxHash}`
+                                          : `https://sepolia.basescan.org/address/${match.stealthAddress}`
                                     }
                                     target="_blank"
                                     rel="noreferrer"
@@ -1520,7 +1853,7 @@ export default function SendAndReceivePage() {
                                   </a>
                                 </HStack>
 
-                                {!claimTxHash && (
+                                {!isClaimed && (
                                   <Button
                                     variant="primary"
                                     size="sm"

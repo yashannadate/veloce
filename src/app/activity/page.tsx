@@ -132,6 +132,40 @@ function normalizeEventRow(evt: PublicSessionEvent): NormalizedActivityRow {
   let signedAmountLabel: string | null = null;
 
   if (
+    titleLower.includes("converted") ||
+    titleLower.includes("swapped")
+  ) {
+    category = "received";
+    direction = "in";
+    plainTitle = evt.title;
+    if (/to\s+(\d+(?:\.\d+)?)\s*XLM/i.test(evt.title)) {
+      const m = /to\s+(\d+(?:\.\d+)?)\s*XLM/i.exec(evt.title);
+      const outXlm = m ? Number.parseFloat(m[1]) : 0;
+      signedAmountLabel = outXlm > 0 ? `+${outXlm.toFixed(2)} XLM` : null;
+    } else {
+      const m = /to\s+\$?(\d+(?:\.\d+)?)\s*USDC/i.exec(evt.title);
+      const outUsdc = m ? Number.parseFloat(m[1]) : numericAmount;
+      signedAmountLabel = outUsdc > 0 ? `+$${outUsdc.toFixed(2)} USDC` : null;
+    }
+  } else if (
+    titleLower.includes("claimed")
+  ) {
+    category = "received";
+    direction = "in";
+    plainTitle = evt.title;
+    signedAmountLabel =
+      numericAmount > 0 ? `+$${numericAmount.toFixed(2)} USDC` : null;
+  } else if (
+    titleLower.includes("received testnet xlm") ||
+    detailLower.includes("native xlm balance")
+  ) {
+    category = "received";
+    direction = "in";
+    plainTitle = "Received Testnet XLM";
+    const xlmMatch = /(\d+(?:\.\d+)?)\s*XLM/i.exec(evt.title);
+    const xlmVal = xlmMatch ? Number.parseFloat(xlmMatch[1]) : numericAmount;
+    signedAmountLabel = xlmVal > 0 ? `+${xlmVal.toFixed(2)} XLM` : null;
+  } else if (
     titleLower.includes("received") ||
     titleLower.includes("faucet") ||
     detailLower.includes("added $25")
@@ -152,11 +186,19 @@ function normalizeEventRow(evt: PublicSessionEvent): NormalizedActivityRow {
       plainTitle = shortEvm
         ? `Sent to Base Sepolia ${shortEvm}`
         : "Sent to Base Sepolia";
+      signedAmountLabel =
+        numericAmount > 0 ? `-$${numericAmount.toFixed(2)} USDC` : null;
+    } else if (/\bxlm\b/i.test(evt.title)) {
+      const xlmMatch = /(\d+(?:\.\d+)?)\s*XLM/i.exec(evt.title);
+      const xlmVal = xlmMatch ? Number.parseFloat(xlmMatch[1]) : numericAmount;
+      plainTitle = evt.title;
+      signedAmountLabel =
+        xlmVal > 0 ? `-${xlmVal.toFixed(2)} XLM` : null;
     } else {
       plainTitle = evt.title;
+      signedAmountLabel =
+        numericAmount > 0 ? `-$${numericAmount.toFixed(2)} USDC` : null;
     }
-    signedAmountLabel =
-      numericAmount > 0 ? `-$${numericAmount.toFixed(2)} USDC` : null;
   } else if (
     evt.kind === "owner_withdraw" ||
     (evt.kind === "deposit_executed" &&
@@ -631,13 +673,19 @@ export default function ActivityPage() {
 
                           {row.event.txHash && (
                             <a
-                              href={stellarExpertTxUrl(row.event.txHash)}
+                              href={
+                                row.event.txHash.startsWith("0x")
+                                  ? `https://sepolia.basescan.org/tx/${row.event.txHash}`
+                                  : stellarExpertTxUrl(row.event.txHash)
+                              }
                               target="_blank"
                               rel="noreferrer"
                               className="inline-flex items-center gap-1 rounded-full border border-[#E9E9EE] bg-white px-3 py-1 text-xs font-medium text-[#5E5CE6] no-underline transition hover:border-[#5E5CE6]/40"
                             >
                               <Text as="span" type="inherit">
-                                Explorer
+                                {row.event.txHash.startsWith("0x")
+                                  ? "BaseScan"
+                                  : "Explorer"}
                               </Text>
                               <ExternalLink className="h-3 w-3" />
                             </a>

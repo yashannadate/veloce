@@ -1,9 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  Account,
   Address,
+  BASE_FEE,
   Contract,
   Keypair,
+  Networks,
+  TransactionBuilder,
   nativeToScVal,
   xdr,
 } from "@stellar/stellar-sdk";
@@ -11,9 +15,30 @@ import { keccak_256 } from "@noble/hashes/sha3.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import {
   DEFAULT_DEMO_VAULT_ID,
+  DEFAULT_NATIVE_XLM_SAC_ID,
   DEFAULT_SMART_ACCOUNT_WASM_HASH,
   DEFAULT_USDC_SAC_ID,
+  RelayHttpError,
+  assertAllowedHostFunction,
+  getAllowedVeloceScope,
 } from "../src/lib/relaySecurity.ts";
+import {
+  CCTP_DESTINATION_CHAINS,
+  CCTP_SOURCE_CHAINS,
+  getCctpExplorerAddressUrl,
+  getCctpExplorerName,
+} from "../src/lib/cctp.ts";
+import {
+  claimXlmSwapTx,
+  releaseXlmSwapTx,
+  resetRelayIntentStoreForTests,
+  resetStealthAnnouncementsForTests,
+} from "../src/lib/db.ts";
+import {
+  deriveSwapEscrowKeypair,
+  extractVerifiedSwapDepositTransfer,
+  extractVerifiedXlmDepositTransfer,
+} from "../src/lib/swapXlm.ts";
 import {
   BASE_SEPOLIA_CCTP_DOMAIN,
   BASE_SEPOLIA_CCTP_FINALITY_THRESHOLD,
@@ -32,11 +57,10 @@ import { handlePayGet, handlePayPost } from "../src/lib/payRouteHandler.ts";
 import {
   handleSessionGet,
   handleSessionPost,
+  handleStealthAnnouncementsGet,
+  handleStealthAnnouncementsPatch,
+  handleStealthAnnouncementsPost,
 } from "../src/lib/sessionRouteHandler.ts";
-import {
-  resetRelayIntentStoreForTests,
-  resetStealthAnnouncementsForTests,
-} from "../src/lib/db.ts";
 import { SlidingWindowRateLimiter } from "../src/lib/relayAdmission.ts";
 import {
   deriveStealthAddress,
@@ -635,4 +659,238 @@ test("stealth meta-address derivation, view-tag scanning, announcement API, and 
 
   // Sanity check that keccak_256 is non-trivial
   assert.equal(bytesToHex(keccak_256(new Uint8Array([1, 2, 3]))).length, 64);
+});
+
+test("Stealth announcements route handlers support POST, recipientMainAddress GET filter, PATCH updates, and secret blocking", async () => {
+  resetStealthAnnouncementsForTests();
+
+  const recipientMain = "0xAbCd1234567890aBcD1234567890aBcD12345678";
+  const otherMain = "0x1111111111111111111111111111111111111111";
+  const bundleA = generateStealthKeyBundle();
+  const derivedA = deriveStealthAddress(bundleA.metaAddress);
+  const bundleB = generateStealthKeyBundle();
+  const derivedB = deriveStealthAddress(bundleB.metaAddress);
+
+  const burnHashA = "11".repeat(32);
+  const burnHashB = "22".repeat(32);
+
+  // Reject secret keys in POST payload
+  const secretLeakRes = await handleStealthAnnouncementsPost({
+    async json() {
+      return {
+        recipientMainAddress: recipientMain,
+        stealthAddress: derivedA.stealthAddress,
+        ephemeralPubKey: derivedA.ephemeralPubKey,
+        viewTag: derivedA.viewTag,
+        stellarTxHash: burnHashA,
+        amount: "1.50",
+        ephemeralSecret: "0xdeadbeef",
+      };
+    },
+  });
+  assert.equal(secretLeakRes.status, 400);
+  assert.equal(secretLeakRes.body.ok, false);
+
+  // Persist primary recipient stealth announcement
+  const postResA = await handleStealthAnnouncementsPost({
+    async json() {
+      return {
+        recipientMainAddress: recipientMain,
+        stealthAddress: derivedA.stealthAddress,
+        ephemeralPubKey: derivedA.ephemeralPubKey,
+        viewTag: derivedA.viewTag,
+        stellarTxHash: burnHashA,
+        amount: "1.25",
+        claimed: false,
+      };
+    },
+  });
+  assert.equal(postResA.status, 200);
+  assert.equal(postResA.body.ok, true);
+
+  // Persist a second recipient's stealth announcement
+  const postResB = await handleStealthAnnouncementsPost({
+    async json() {
+      return {
+        recipientMainAddress: otherMain,
+        stealthAddress: derivedB.stealthAddress,
+        ephemeralPubKey: derivedB.ephemeralPubKey,
+        viewTag: derivedB.viewTag,
+        stellarTxHash: burnHashB,
+        amount: "2.00",
+      };
+    },
+  });
+  assert.equal(postResB.status, 200);
+
+  // Case-insensitive GET filter by recipientMainAddress
+  const getFiltered = await handleStealthAnnouncementsGet({
+    url: `http://localhost/api/veloce/stealth-announcements?recipientMainAddress=${recipientMain.toLowerCase()}`,
+  });
+  assert.equal(getFiltered.status, 200);
+  assert.equal(getFiltered.body.ok, true);
+  const announcements = getFiltered.body.announcements;
+  assert.equal(announcements.length, 1);
+  assert.equal(announcements[0].recipientMainAddress, recipientMain.toLowerCase());
+  assert.equal(announcements[0].stealthAddress, derivedA.stealthAddress);
+  assert.equal(announcements[0].claimed, false);
+
+  // Invalid address rejected with 400
+  const badAddr = await handleStealthAnnouncementsGet({
+    url: "http://localhost/api/veloce/stealth-announcements?recipientMainAddress=not-an-address",
+  });
+  assert.equal(badAddr.status, 400);
+
+  // PATCH updates baseTxHash, claimed, and claimTxHash
+  const patchRes = await handleStealthAnnouncementsPatch({
+    async json() {
+      return {
+        burnTxHash: burnHashA,
+        stealthAddress: derivedA.stealthAddress,
+        baseTxHash: "0x" + "aa".repeat(32),
+        claimed: true,
+        claimTxHash: "0x" + "bb".repeat(32),
+      };
+    },
+  });
+  assert.equal(patchRes.status, 200);
+  assert.equal(patchRes.body.ok, true);
+
+  const afterPatch = await handleStealthAnnouncementsGet({
+    url: `http://localhost/api/veloce/stealth-announcements?recipientMainAddress=${recipientMain.toLowerCase()}`,
+  });
+  const updated = afterPatch.body.announcements[0];
+  assert.equal(updated.baseTxHash, "0x" + "aa".repeat(32));
+  assert.equal(updated.claimed, true);
+  assert.equal(updated.claimTxHash, "0x" + "bb".repeat(32));
+
+  resetStealthAnnouncementsForTests();
+});
+
+test("Multi-chain CCTP destination registry exposes all 5 domains and block explorers with Base Sepolia default", () => {
+  assert.equal(CCTP_DESTINATION_CHAINS[0].key, "base-sepolia");
+  assert.deepEqual(
+    CCTP_DESTINATION_CHAINS.map((c) => [c.key, c.domainId]),
+    [
+      ["base-sepolia", 6],
+      ["ethereum-sepolia", 0],
+      ["arbitrum-sepolia", 3],
+      ["op-sepolia", 2],
+      ["polygon-amoy", 7],
+    ]
+  );
+  assert.equal(getCctpExplorerName("op-sepolia"), "OP Etherscan");
+  assert.equal(
+    CCTP_SOURCE_CHAINS["op-sepolia"].explorerTxBaseUrl,
+    "https://sepolia-optimism.etherscan.io/tx/"
+  );
+  assert.equal(
+    getCctpExplorerAddressUrl(
+      "polygon-amoy",
+      "0x1111111111111111111111111111111111111111"
+    ),
+    "https://amoy.polygonscan.com/address/0x1111111111111111111111111111111111111111#tokentxns"
+  );
+});
+
+test("Native XLM SAC relay scope allows transfer only, rejects approve, and swap-xlm verifies on-chain transfer & replay lock", async () => {
+  const scope = getAllowedVeloceScope();
+  assert.equal(scope.nativeXlmSacId, DEFAULT_NATIVE_XLM_SAC_ID);
+
+  const mockRpc = {
+    getContractData: async () => {
+      throw new Error("not smart account");
+    },
+  };
+
+  const transferOp = new Contract(DEFAULT_NATIVE_XLM_SAC_ID).call(
+    "transfer",
+    Address.fromString("CDZVZSUALLPJI5E65BC4SPGH3PQZ5URKBPZUMJYZ35MKQ5U62ZFRIKVY").toScVal(),
+    Address.fromString(Keypair.random().publicKey()).toScVal(),
+    nativeToScVal(5_000_000n, { type: "i128" })
+  );
+  const transferBody = transferOp.body;
+  assert.equal(transferBody.type, "invokeHostFunction");
+  await assertAllowedHostFunction(
+    transferBody.invokeHostFunctionOp.hostFunction,
+    mockRpc,
+    scope
+  );
+
+  const approveOp = new Contract(DEFAULT_NATIVE_XLM_SAC_ID).call(
+    "approve",
+    Address.fromString("CDZVZSUALLPJI5E65BC4SPGH3PQZ5URKBPZUMJYZ35MKQ5U62ZFRIKVY").toScVal(),
+    Address.fromString(Keypair.random().publicKey()).toScVal(),
+    nativeToScVal(5_000_000n, { type: "i128" }),
+    nativeToScVal(100, { type: "u32" })
+  );
+  const approveBody = approveOp.body;
+  assert.equal(approveBody.type, "invokeHostFunction");
+  await assert.rejects(
+    () =>
+      assertAllowedHostFunction(
+        approveBody.invokeHostFunctionOp.hostFunction,
+        mockRpc,
+        scope
+      ),
+    (err) => err instanceof RelayHttpError && err.errorCode === "FORBIDDEN_OPERATION"
+  );
+
+  const sponsorKp = Keypair.random();
+  const escrowKp = deriveSwapEscrowKeypair(sponsorKp.secret());
+  assert.notEqual(escrowKp.publicKey(), sponsorKp.publicKey());
+
+  const smartAccountId =
+    "CDZVZSUALLPJI5E65BC4SPGH3PQZ5URKBPZUMJYZ35MKQ5U62ZFRIKVY";
+  const swapOp = new Contract(DEFAULT_NATIVE_XLM_SAC_ID).call(
+    "transfer",
+    Address.fromString(smartAccountId).toScVal(),
+    Address.fromString(escrowKp.publicKey()).toScVal(),
+    nativeToScVal(25_000_000n, { type: "i128" })
+  );
+  const swapTx = new TransactionBuilder(new Account(sponsorKp.publicKey(), "1"), {
+    fee: BASE_FEE,
+    networkPassphrase: Networks.TESTNET,
+  })
+    .addOperation(swapOp)
+    .setTimeout(30)
+    .build();
+
+  const verifiedAmount = extractVerifiedXlmDepositTransfer({
+    envelopeXdr: swapTx.toEnvelope(),
+    networkPassphrase: Networks.TESTNET,
+    nativeXlmSacId: DEFAULT_NATIVE_XLM_SAC_ID,
+    expectedFrom: smartAccountId,
+    expectedTo: escrowKp.publicKey(),
+  });
+  assert.equal(verifiedAmount, 25_000_000n);
+
+  const usdcSwapOp = new Contract(DEFAULT_USDC_SAC_ID).call(
+    "transfer",
+    Address.fromString(smartAccountId).toScVal(),
+    Address.fromString(escrowKp.publicKey()).toScVal(),
+    nativeToScVal(10_000_000n, { type: "i128" })
+  );
+  const usdcSwapTx = new TransactionBuilder(new Account(sponsorKp.publicKey(), "2"), {
+    fee: BASE_FEE,
+    networkPassphrase: Networks.TESTNET,
+  })
+    .addOperation(usdcSwapOp)
+    .setTimeout(30)
+    .build();
+
+  const verifiedUsdcIn = extractVerifiedSwapDepositTransfer({
+    envelopeXdr: usdcSwapTx.toEnvelope(),
+    networkPassphrase: Networks.TESTNET,
+    expectedSacId: DEFAULT_USDC_SAC_ID,
+    expectedFrom: smartAccountId,
+    expectedTo: escrowKp.publicKey(),
+  });
+  assert.equal(verifiedUsdcIn, 10_000_000n);
+
+  const replayHash = "cd".repeat(32);
+  await releaseXlmSwapTx(replayHash);
+  assert.equal(await claimXlmSwapTx(replayHash), true);
+  assert.equal(await claimXlmSwapTx(replayHash), false);
+  await releaseXlmSwapTx(replayHash);
 });

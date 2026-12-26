@@ -19,6 +19,8 @@ import { Api as RpcApi } from "@stellar/stellar-sdk/rpc";
 import {
   Ed25519Signer,
   SmartAccountKit,
+  createCallContractContext,
+  createEd25519Signer,
   signAuthEntryWithSigners,
   type ContextRule,
 } from "smart-account-kit";
@@ -182,11 +184,14 @@ export interface SmartAccountSnapshot {
   smartAccountId: string;
   latestLedger: number;
   usdcBalanceStroops: bigint;
+  xlmBalanceStroops: bigint;
   vaultBalanceStroops: bigint;
   vaultAdmin: string;
   rules: ContextRule[];
   usdcRule?: ContextRule;
   vaultRule?: ContextRule;
+  swapUsdcRule?: ContextRule;
+  swapXlmRule?: ContextRule;
   policyConfig: PolicyConfigSnapshot;
   policyBadgeStatus: "ACTIVE" | "PARTIAL" | "REVOKED";
 }
@@ -676,11 +681,18 @@ export async function fetchSmartAccountSnapshot(params: {
   const rpc = params.kit?.rpc ?? new StellarRpc.Server(env.rpcUrl);
   const latestLedger = (await rpc.getLatestLedger()).sequence;
 
-  const [usdcBalRes, vaultBalRes, vaultAdminRes] = await Promise.all([
+  const [usdcBalRes, xlmBalRes, vaultBalRes, vaultAdminRes] = await Promise.all([
     simulateReadContractCall(
       rpc,
       env.networkPassphrase,
       env.usdcTokenId,
+      "balance",
+      [Address.fromString(params.smartAccountId).toScVal()]
+    ),
+    simulateReadContractCall(
+      rpc,
+      env.networkPassphrase,
+      env.nativeXlmSacId,
       "balance",
       [Address.fromString(params.smartAccountId).toScVal()]
     ),
@@ -703,6 +715,10 @@ export async function fetchSmartAccountSnapshot(params: {
   const usdcBalanceStroops =
     usdcBalRes.ok && usdcBalRes.retval
       ? BigInt(scValToNative(usdcBalRes.retval))
+      : 0n;
+  const xlmBalanceStroops =
+    xlmBalRes.ok && xlmBalRes.retval
+      ? BigInt(scValToNative(xlmBalRes.retval))
       : 0n;
   const vaultBalanceStroops =
     vaultBalRes.ok && vaultBalRes.retval
@@ -787,6 +803,38 @@ export async function fetchSmartAccountSnapshot(params: {
       : undefined) ??
     matchingVaultRules[matchingVaultRules.length - 1];
 
+  const swapUsdcRule = params.sessionPublicKey
+    ? [...activeRules]
+        .reverse()
+        .find(
+          (r) =>
+            r.context_type.tag === "CallContract" &&
+            r.context_type.values[0] === env.usdcTokenId &&
+            r.policies.length === 0 &&
+            ruleMatchesSessionPublicKey(
+              r,
+              params.sessionPublicKey!,
+              env.ed25519VerifierAddress
+            )
+        )
+    : undefined;
+
+  const swapXlmRule = params.sessionPublicKey
+    ? [...activeRules]
+        .reverse()
+        .find(
+          (r) =>
+            r.context_type.tag === "CallContract" &&
+            r.context_type.values[0] === env.nativeXlmSacId &&
+            r.policies.length === 0 &&
+            ruleMatchesSessionPublicKey(
+              r,
+              params.sessionPublicKey!,
+              env.ed25519VerifierAddress
+            )
+        )
+    : undefined;
+
   let policyConfig: PolicyConfigSnapshot = {
     installed: false,
     maxCapStroops: 0n,
@@ -842,11 +890,14 @@ export async function fetchSmartAccountSnapshot(params: {
     smartAccountId: params.smartAccountId,
     latestLedger,
     usdcBalanceStroops,
+    xlmBalanceStroops,
     vaultBalanceStroops,
     vaultAdmin,
     rules: activeRules,
     usdcRule,
     vaultRule,
+    swapUsdcRule,
+    swapXlmRule,
     policyConfig,
     policyBadgeStatus,
   };
@@ -1682,15 +1733,23 @@ export async function executeOwnerDeposit(params: {
   return { txHash: submitRes.hash, amountStroops };
 }
 
-export async function executeOwnerUsdcTransfer(params: {
+export async function executeOwnerSacTransfer(params: {
   kit: SmartAccountKit;
   smartAccountId: string;
   recipientAddress: string;
-  amountUsdc: string;
-}): Promise<{ txHash: string; amountStroops: bigint; recipientAddress: string }> {
+  amount: string;
+  asset: "USDC" | "XLM";
+}): Promise<{
+  txHash: string;
+  amountStroops: bigint;
+  recipientAddress: string;
+  asset: "USDC" | "XLM";
+}> {
   const env = getVeloceEnvConfig();
-  const amountStroops = usdcAmountToStroops(params.amountUsdc);
+  const amountStroops = usdcAmountToStroops(params.amount);
   const recipient = params.recipientAddress.trim();
+  const contractId =
+    params.asset === "XLM" ? env.nativeXlmSacId : env.usdcTokenId;
 
   if (
     !StrKey.isValidEd25519PublicKey(recipient) &&
@@ -1703,14 +1762,14 @@ export async function executeOwnerUsdcTransfer(params: {
     throw new Error("Recipient cannot be your own passkey wallet.");
   }
 
-  const op = new Contract(env.usdcTokenId).call(
+  const op = new Contract(contractId).call(
     "transfer",
     Address.fromString(params.smartAccountId).toScVal(),
     Address.fromString(recipient).toScVal(),
     nativeToScVal(amountStroops, { type: "i128" })
   );
   const assembled = await contract.AssembledTransaction.buildWithOp(op, {
-    contractId: env.usdcTokenId,
+    contractId,
     networkPassphrase: env.networkPassphrase,
     rpcUrl: env.rpcUrl,
     server: params.kit.rpc,
@@ -1725,21 +1784,333 @@ export async function executeOwnerUsdcTransfer(params: {
 
   const submitRes = await params.kit.signAndSubmit(assembled);
   if (!submitRes.success) {
-    throw new Error(submitRes.error.message || `USDC transfer failed [${submitRes.error.code}]`);
+    throw new Error(
+      submitRes.error.message || `${params.asset} transfer failed [${submitRes.error.code}]`
+    );
   }
 
   await recordPublicSessionEvent({
     smartAccountId: params.smartAccountId,
     event: {
       kind: "deposit_executed",
-      title: `Sent ${params.amountUsdc} USDC`,
-      detail: `Passkey-signed USDC transfer to ${shortAddress(recipient)}.`,
+      title: `Sent ${params.amount} ${params.asset}`,
+      detail: `Passkey-signed ${params.asset} transfer to ${shortAddress(recipient)}.`,
       txHash: submitRes.hash,
       status: "success",
     },
   });
 
-  return { txHash: submitRes.hash, amountStroops, recipientAddress: recipient };
+  return {
+    txHash: submitRes.hash,
+    amountStroops,
+    recipientAddress: recipient,
+    asset: params.asset,
+  };
+}
+
+export async function executeOwnerUsdcTransfer(params: {
+  kit: SmartAccountKit;
+  smartAccountId: string;
+  recipientAddress: string;
+  amountUsdc: string;
+}): Promise<{ txHash: string; amountStroops: bigint; recipientAddress: string }> {
+  return executeOwnerSacTransfer({
+    kit: params.kit,
+    smartAccountId: params.smartAccountId,
+    recipientAddress: params.recipientAddress,
+    amount: params.amountUsdc,
+    asset: "USDC",
+  });
+}
+
+export async function installInstantSwapRule(params: {
+  kit: SmartAccountKit;
+  smartAccountId: string;
+  sessionPublicKey: string;
+  asset: "USDC" | "XLM";
+  ttlLedgers?: number;
+}): Promise<{
+  ruleId: number;
+  expiryLedger: number;
+  txHash: string;
+  rule: ContextRule;
+}> {
+  if (!params.kit.isConnected || params.kit.contractId !== params.smartAccountId) {
+    throw new Error("Connect your passkey wallet before enabling instant swaps.");
+  }
+  const env = getVeloceEnvConfig();
+  const contractId =
+    params.asset === "USDC" ? env.usdcTokenId : env.nativeXlmSacId;
+  const ruleName =
+    params.asset === "USDC" ? "veloce-swap-usdc" : "veloce-swap-xlm";
+  const latestLedger = (await params.kit.rpc.getLatestLedger()).sequence;
+  const expiryLedger = latestLedger + (params.ttlLedgers ?? DEFAULT_RULE_TTL_LEDGERS);
+  const rawPubkey = Keypair.fromPublicKey(params.sessionPublicKey).rawPublicKey();
+  const sessionSigner = createEd25519Signer(env.ed25519VerifierAddress, rawPubkey);
+
+  const tx = await params.kit.rules.add(
+    createCallContractContext(contractId),
+    ruleName,
+    [sessionSigner],
+    new Map(),
+    expiryLedger
+  );
+  const submitRes = await params.kit.signAndSubmitAdmin(tx);
+  if (!submitRes.success) {
+    throw new Error(
+      submitRes.error.message ||
+        `Instant ${params.asset} swap rule setup failed [${submitRes.error.code}]`
+    );
+  }
+
+  const allRules = await listAllSmartAccountRules(params.kit);
+  const matched = [...allRules]
+    .reverse()
+    .find(
+      (r) =>
+        r.name === ruleName &&
+        r.context_type.tag === "CallContract" &&
+        r.context_type.values[0] === contractId &&
+        r.policies.length === 0 &&
+        ruleMatchesSessionPublicKey(
+          r,
+          params.sessionPublicKey,
+          env.ed25519VerifierAddress
+        )
+    );
+
+  if (!matched) {
+    throw new Error(`Could not verify installed ${params.asset} swap rule on-chain.`);
+  }
+
+  return {
+    ruleId: matched.id,
+    expiryLedger,
+    txHash: submitRes.hash,
+    rule: matched,
+  };
+}
+
+export async function executeSessionSwapAsset(params: {
+  smartAccountId: string;
+  sessionSecret: string;
+  direction: "xlm_to_usdc" | "usdc_to_xlm";
+  amountStroops: bigint;
+  swapRule: ContextRule;
+}): Promise<{
+  direction: "xlm_to_usdc" | "usdc_to_xlm";
+  depositTxHash: string;
+  swapTxHash: string;
+  deliveryTxHash: string;
+  swappedInFormatted: string;
+  swappedOutFormatted: string;
+  swappedOutStroops: bigint;
+  swappedXlmFormatted: string;
+  swappedUsdcFormatted: string;
+  swappedUsdcStroops: bigint;
+}> {
+  const env = getVeloceEnvConfig();
+  if (!params.sessionSecret || !StrKey.isValidEd25519SecretSeed(params.sessionSecret)) {
+    throw new Error(
+      "Instant swap session is inactive - enable instant swaps inside the Swap dialog."
+    );
+  }
+  const sessionPub = Keypair.fromSecret(params.sessionSecret).publicKey();
+  const expectedContractId =
+    params.direction === "xlm_to_usdc" ? env.nativeXlmSacId : env.usdcTokenId;
+  if (
+    params.swapRule.context_type.tag !== "CallContract" ||
+    params.swapRule.context_type.values[0] !== expectedContractId ||
+    !ruleMatchesSessionPublicKey(
+      params.swapRule,
+      sessionPub,
+      env.ed25519VerifierAddress
+    )
+  ) {
+    throw new Error(
+      "Instant swap session does not match this browser - re-enable instant swaps."
+    );
+  }
+
+  if (params.amountStroops < 100_000n) {
+    throw new Error(
+      params.direction === "xlm_to_usdc"
+        ? "Minimum XLM amount to swap is 0.01 XLM."
+        : "Minimum USDC amount to swap is $0.01 USDC."
+    );
+  }
+
+  const rpc = new StellarRpc.Server(env.rpcUrl);
+  const latestLedger = (await rpc.getLatestLedger()).sequence;
+  const expiryLedger =
+    params.swapRule.valid_until ?? latestLedger + 1000;
+  if (latestLedger >= expiryLedger) {
+    throw new Error("Instant swap session expired. Re-enable instant swaps to continue.");
+  }
+
+  const prepRes = await fetch("/api/veloce/swap-xlm", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      action: "prepare",
+      direction: params.direction,
+      amountStroops: params.amountStroops.toString(),
+    }),
+  });
+  const prepJson = (await prepRes.json()) as {
+    ok?: boolean;
+    error?: string;
+    quote?: {
+      swapSettlementAddress: string;
+      minOutStroops?: string;
+      minUsdcStroops?: string;
+      inFormatted?: string;
+      expectedOutFormatted?: string;
+      xlmFormatted: string;
+      expectedUsdcFormatted: string;
+    };
+  };
+  if (!prepRes.ok || !prepJson.ok || !prepJson.quote) {
+    throw new Error(
+      prepJson.error || "Could not prepare Stellar DEX swap quote."
+    );
+  }
+
+  const swapSettlementAddress = prepJson.quote.swapSettlementAddress;
+  const minOutStroops =
+    prepJson.quote.minOutStroops ?? prepJson.quote.minUsdcStroops ?? "1";
+
+  const transferOp = new Contract(expectedContractId).call(
+    "transfer",
+    Address.fromString(params.smartAccountId).toScVal(),
+    Address.fromString(swapSettlementAddress).toScVal(),
+    nativeToScVal(params.amountStroops, { type: "i128" })
+  );
+  const op = transferOp as unknown as xdr.Operation;
+  if (op.body.type !== "invokeHostFunction") {
+    throw new Error("Expected invokeHostFunction operation for swap transfer.");
+  }
+  const hostFunc = op.body.invokeHostFunctionOp.hostFunction;
+
+  const recTx = new TransactionBuilder(new Account(READ_ONLY_SOURCE_G, "0"), {
+    fee: BASE_FEE,
+    networkPassphrase: env.networkPassphrase,
+  })
+    .addOperation(Operation.invokeHostFunction({ func: hostFunc, auth: [] }))
+    .setTimeout(30)
+    .build();
+
+  const recSim = await rpc.simulateTransaction(recTx);
+  if (RpcApi.isSimulationError(recSim)) {
+    throw new Error(`Swap simulation failed: ${recSim.error}`);
+  }
+  const rawAuths = recSim.result?.auth ?? [];
+  if (rawAuths.length !== 1) {
+    throw new Error(
+      `Expected 1 auth entry for swap transfer, got ${rawAuths.length}`
+    );
+  }
+
+  const sessionSigner = Ed25519Signer.fromSecret(
+    params.sessionSecret,
+    env.ed25519VerifierAddress
+  );
+  const authExp = Math.min(expiryLedger, latestLedger + 120);
+  const signedAuth = await signAuthEntryWithSigners(rawAuths[0], [sessionSigner], {
+    networkPassphrase: env.networkPassphrase,
+    expiration: authExp,
+    contextRuleIds: [params.swapRule.id],
+    authDigestScheme: "legacy-concat",
+  });
+
+  const { txHash: depositTxHash } = await submitFuncAuthViaRelay(
+    rpc,
+    hostFunc,
+    [signedAuth]
+  );
+
+  const settleRes = await fetch("/api/veloce/swap-xlm", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      action: "settle",
+      direction: params.direction,
+      smartAccountId: params.smartAccountId,
+      depositTxHash,
+      minOutStroops,
+    }),
+  });
+  const settleJson = (await settleRes.json()) as {
+    ok?: boolean;
+    error?: string;
+    swapTxHash?: string;
+    deliveryTxHash?: string;
+    swappedInFormatted?: string;
+    swappedOutFormatted?: string;
+    swappedOutStroops?: string;
+    swappedXlmFormatted?: string;
+    swappedUsdcFormatted?: string;
+    swappedUsdcStroops?: string;
+  };
+  if (
+    !settleRes.ok ||
+    !settleJson.ok ||
+    !settleJson.deliveryTxHash ||
+    (!settleJson.swappedOutFormatted && !settleJson.swappedUsdcFormatted)
+  ) {
+    throw new Error(
+      settleJson.error || "Could not complete Stellar DEX swap settlement."
+    );
+  }
+
+  const swappedInFormatted =
+    settleJson.swappedInFormatted ||
+    prepJson.quote.inFormatted ||
+    prepJson.quote.xlmFormatted;
+  const swappedOutFormatted =
+    settleJson.swappedOutFormatted ||
+    settleJson.swappedUsdcFormatted ||
+    prepJson.quote.expectedOutFormatted ||
+    prepJson.quote.expectedUsdcFormatted;
+  const swappedXlmFormatted =
+    settleJson.swappedXlmFormatted ||
+    (params.direction === "xlm_to_usdc"
+      ? swappedInFormatted
+      : swappedOutFormatted);
+  const swappedUsdcFormatted =
+    settleJson.swappedUsdcFormatted ||
+    (params.direction === "xlm_to_usdc"
+      ? swappedOutFormatted
+      : swappedInFormatted);
+
+  await recordPublicSessionEvent({
+    smartAccountId: params.smartAccountId,
+    event: {
+      kind: "deposit_executed",
+      title:
+        params.direction === "xlm_to_usdc"
+          ? `Converted ${swappedInFormatted} XLM to $${swappedOutFormatted} USDC`
+          : `Converted $${swappedInFormatted} USDC to ${swappedOutFormatted} XLM`,
+      detail: `Prompt-free Stellar DEX swap settled with $0.00 User XLM fee.`,
+      txHash: settleJson.deliveryTxHash,
+      status: "success",
+    },
+  });
+
+  return {
+    direction: params.direction,
+    depositTxHash,
+    swapTxHash: settleJson.swapTxHash || depositTxHash,
+    deliveryTxHash: settleJson.deliveryTxHash,
+    swappedInFormatted,
+    swappedOutFormatted,
+    swappedOutStroops: BigInt(
+      settleJson.swappedOutStroops || settleJson.swappedUsdcStroops || "0"
+    ),
+    swappedXlmFormatted,
+    swappedUsdcFormatted,
+    swappedUsdcStroops: BigInt(settleJson.swappedUsdcStroops || "0"),
+  };
 }
 
 export async function executeOwnerBumpInstanceTtl(params: {

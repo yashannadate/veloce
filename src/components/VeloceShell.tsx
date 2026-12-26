@@ -743,7 +743,11 @@ export function VeloceShell({
                 endContent={
                   banner.txHash ? (
                     <AstryxLink
-                      href={stellarExpertTxUrl(banner.txHash)}
+                      href={
+                        banner.txHash.startsWith("0x")
+                          ? `https://sepolia.basescan.org/tx/${banner.txHash}`
+                          : stellarExpertTxUrl(banner.txHash)
+                      }
                       isExternalLink
                       weight="medium"
                     >

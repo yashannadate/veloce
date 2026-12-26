@@ -21,6 +21,8 @@ export const DEFAULT_SMART_ACCOUNT_WASM_HASH =
   "203e2970d9fed24fb5fca2e0aeebb3c1e4648b76dd6601567178e6474c9fec6f";
 export const DEFAULT_USDC_SAC_ID =
   "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
+export const DEFAULT_NATIVE_XLM_SAC_ID =
+  "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
 export const DEFAULT_DEMO_VAULT_ID =
   "CBEPEG6KSYKJTULXDQF4DZESHLQXTEMK6B2ZJAQFJIHNX6HDN7T6Q3R4";
 export const DEFAULT_RECIPIENT_POLICY_ID =
@@ -51,6 +53,7 @@ export class RelayHttpError extends Error {
 export interface RelayScopeConfig {
   smartAccountWasmHash: string;
   usdcSacId: string;
+  nativeXlmSacId: string;
   routerContractId: string;
   staticContracts: Set<string>;
   sponsorPublicKey?: string;
@@ -138,6 +141,7 @@ export function getConfiguredSponsorPublicKeys(overrides?: {
 export function getAllowedVeloceScope(overrides?: {
   smartAccountWasmHash?: string;
   usdcSacId?: string;
+  nativeXlmSacId?: string;
   routerContractId?: string;
   staticContracts?: Set<string>;
   fallbackSecret?: string;
@@ -157,6 +161,12 @@ export function getAllowedVeloceScope(overrides?: {
     (process.env.USDC_SAC_ID?.trim() ||
       process.env.NEXT_PUBLIC_USDC_SAC_ID?.trim() ||
       DEFAULT_USDC_SAC_ID);
+
+  const nativeXlmSacId =
+    overrides?.nativeXlmSacId ??
+    (process.env.NATIVE_XLM_SAC_ID?.trim() ||
+      process.env.NEXT_PUBLIC_NATIVE_XLM_SAC_ID?.trim() ||
+      DEFAULT_NATIVE_XLM_SAC_ID);
 
   const routerContractId =
     overrides?.routerContractId ||
@@ -211,6 +221,7 @@ export function getAllowedVeloceScope(overrides?: {
   return {
     smartAccountWasmHash,
     usdcSacId,
+    nativeXlmSacId,
     routerContractId,
     staticContracts,
     sponsorPublicKey,
@@ -665,7 +676,7 @@ export async function assertAllowedHostFunction(
   rpc: RpcServer,
   scope: RelayScopeConfig
 ): Promise<void> {
-  const { smartAccountWasmHash, staticContracts, routerContractId } = scope;
+  const { smartAccountWasmHash, staticContracts, routerContractId, nativeXlmSacId } = scope;
 
   if (
     hostFunc.type === "hostFunctionTypeCreateContract" ||
@@ -701,6 +712,16 @@ export async function assertAllowedHostFunction(
       if (hostFunc.invokeContract.functionName.toString() !== "bridge_usdc") {
         throw new RelayHttpError(
           "VeloceRouter relay scope permits only bridge_usdc",
+          403,
+          "FORBIDDEN_OPERATION"
+        );
+      }
+      return;
+    }
+    if (target === nativeXlmSacId) {
+      if (hostFunc.invokeContract.functionName.toString() !== "transfer") {
+        throw new RelayHttpError(
+          "Native XLM SAC relay scope permits only transfer",
           403,
           "FORBIDDEN_OPERATION"
         );

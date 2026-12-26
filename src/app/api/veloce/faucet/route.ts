@@ -26,8 +26,13 @@ const FRIENDBOT_URL = "https://friendbot.stellar.org/";
 const USDC_ISSUER = "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5";
 const USDC_SAC =
   "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
+const NATIVE_XLM_SAC =
+  process.env.NATIVE_XLM_SAC_ID?.trim() ||
+  process.env.NEXT_PUBLIC_NATIVE_XLM_SAC_ID?.trim() ||
+  "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
 const CLAIM_AMOUNT_STROOPS = 250_000_000n;
 const MIN_SPONSOR_USDC_STROOPS = 250_000_000n;
+const MIN_SPONSOR_XLM_STROOPS = 300_000_000n;
 const CLAIM_COOLDOWN_MS = 60_000;
 const FALLBACK_BASE_FEE_STROOPS = "1000000";
 
@@ -186,9 +191,31 @@ async function ensureSponsorUsdc(
   }
 }
 
-async function submitUsdcTransfer(
+async function ensureSponsorXlm(
+  keypair: Keypair,
+  account: HorizonAccount
+): Promise<void> {
+  const xlmEntry = account.balances.find((b) => b.asset_type === "native");
+  const xlmStroops = xlmEntry ? amountToStroops(xlmEntry.balance) : 0n;
+  if (xlmStroops >= MIN_SPONSOR_XLM_STROOPS) {
+    return;
+  }
+  const fbUrl = new URL(FRIENDBOT_URL);
+  fbUrl.searchParams.set("addr", keypair.publicKey());
+  const res = await fetch(fbUrl, { cache: "no-store" });
+  if (!res.ok) {
+    throw new FaucetError(
+      "The Testnet sponsor account could not replenish native XLM.",
+      503
+    );
+  }
+}
+
+async function submitSacTransfer(
   keypair: Keypair,
   recipient: string,
+  sacContractId: string,
+  assetLabel: "USDC" | "XLM",
   rpc: RpcServer,
   networkPassphrase: string
 ): Promise<string> {
@@ -200,7 +227,7 @@ async function submitUsdcTransfer(
   })
     .addOperation(
       Operation.invokeContractFunction({
-        contract: USDC_SAC,
+        contract: sacContractId,
         function: "transfer",
         args: [
           Address.fromString(sponsorPublicKey).toScVal(),
@@ -214,13 +241,13 @@ async function submitUsdcTransfer(
 
   const simulation = await rpc.simulateTransaction(rawTransaction);
   if (RpcApi.isSimulationError(simulation)) {
-    throw new FaucetError("Testnet USDC transfer simulation failed.", 502);
+    throw new FaucetError(`Testnet ${assetLabel} transfer simulation failed.`, 502);
   }
   if (
     !RpcApi.isSimulationSuccess(simulation) &&
     !RpcApi.isSimulationRestore(simulation)
   ) {
-    throw new FaucetError("Testnet USDC transfer could not be prepared.", 502);
+    throw new FaucetError(`Testnet ${assetLabel} transfer could not be prepared.`, 502);
   }
 
   const preparedTransaction = RpcApi.isSimulationRestore(simulation)
@@ -230,16 +257,16 @@ async function submitUsdcTransfer(
 
   const submission = await rpc.sendTransaction(preparedTransaction);
   if (submission.status === "ERROR") {
-    throw new FaucetError("Testnet USDC transfer was rejected.", 502);
+    throw new FaucetError(`Testnet ${assetLabel} transfer was rejected.`, 502);
   }
 
   const result = await rpc.pollTransaction(submission.hash, { attempts: 30 });
   if (result.status === RpcApi.GetTransactionStatus.FAILED) {
-    throw new FaucetError("Testnet USDC transfer failed on-chain.", 502);
+    throw new FaucetError(`Testnet ${assetLabel} transfer failed on-chain.`, 502);
   }
   if (result.status !== RpcApi.GetTransactionStatus.SUCCESS) {
     throw new FaucetError(
-      "Testnet USDC transfer is still processing. Please check the wallet shortly.",
+      `Testnet ${assetLabel} transfer is still processing. Please check the wallet shortly.`,
       504
     );
   }
@@ -268,13 +295,22 @@ export async function POST(request: NextRequest) {
     if (!StrKey.isValidContract(address)) {
       throw new FaucetError("Enter a valid smart account address.", 400);
     }
+    const rawAsset =
+      "asset" in body && typeof body.asset === "string"
+        ? body.asset.trim().toUpperCase()
+        : "USDC";
+    if (rawAsset !== "USDC" && rawAsset !== "XLM") {
+      throw new FaucetError("Unsupported Testnet faucet asset.", 400);
+    }
+    const asset: "USDC" | "XLM" = rawAsset;
+
     const fallbackSecret = process.env.RELAYER_FALLBACK_SECRET?.trim();
     if (!fallbackSecret || !StrKey.isValidEd25519SecretSeed(fallbackSecret)) {
       throw new FaucetError("Testnet funding is not configured.", 503);
     }
-    if (!claimAddress(address)) {
+    if (!claimAddress(`${asset}:${address}`)) {
       throw new FaucetError(
-        "This wallet has already claimed Testnet USDC. Try again in 60 seconds.",
+        `This wallet has already claimed Testnet ${asset}. Try again in 60 seconds.`,
         429
       );
     }
@@ -286,16 +322,34 @@ export async function POST(request: NextRequest) {
 
     const hash = await withSponsorLock(async () => {
       const sponsorAccount = await ensureSponsorFunded(keypair.publicKey());
+      if (asset === "XLM") {
+        await ensureSponsorXlm(keypair, sponsorAccount);
+        return submitSacTransfer(
+          keypair,
+          address,
+          NATIVE_XLM_SAC,
+          "XLM",
+          rpc,
+          networkPassphrase
+        );
+      }
       await ensureSponsorUsdc(
         keypair,
         sponsorAccount,
         horizon,
         networkPassphrase
       );
-      return submitUsdcTransfer(keypair, address, rpc, networkPassphrase);
+      return submitSacTransfer(
+        keypair,
+        address,
+        USDC_SAC,
+        "USDC",
+        rpc,
+        networkPassphrase
+      );
     });
 
-    return NextResponse.json({ ok: true, hash, amount: "25.00" });
+    return NextResponse.json({ ok: true, hash, asset, amount: "25.00" });
   } catch (error) {
     if (error instanceof FaucetError) {
       return NextResponse.json(

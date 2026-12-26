@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import NextLink from "next/link";
 import { Badge } from "@astryxdesign/core/Badge";
 import { Button } from "@astryxdesign/core/Button";
@@ -20,6 +20,7 @@ import { TextInput } from "@astryxdesign/core/TextInput";
 import { VStack } from "@astryxdesign/core/VStack";
 import {
   ArrowDownToLine,
+  ArrowLeftRight,
   ArrowRight,
   ArrowUpFromLine,
   ArrowUpRight,
@@ -31,6 +32,7 @@ import {
   ShieldCheck,
   Wallet,
 } from "lucide-react";
+import { StrKey } from "@stellar/stellar-sdk";
 import { VeloceShell } from "@/components/VeloceShell";
 import { useVeloce } from "@/components/VeloceProvider";
 import { formatStroopsToUsdc } from "@/lib/orchestrator";
@@ -56,6 +58,7 @@ export default function WalletPage() {
     ownerDepositAction,
     ownerWithdrawAction,
     ownerTransferAction,
+    swapAssetsAction,
     refreshSnapshot,
     recordActivityEvent,
     setBanner,
@@ -64,19 +67,30 @@ export default function WalletPage() {
   const [vaultTab, setVaultTab] = useState<"deposit" | "withdraw">("deposit");
   const [vaultAmount, setVaultAmount] = useState("1");
   const [sendModalOpen, setSendModalOpen] = useState(false);
+  const [sendAsset, setSendAsset] = useState<"USDC" | "XLM">("USDC");
   const [sendRecipient, setSendRecipient] = useState("");
   const [sendAmount, setSendAmount] = useState("1");
-  const [isFunding, setIsFunding] = useState(false);
+  const [swapModalOpen, setSwapModalOpen] = useState(false);
+  const [swapDirection, setSwapDirection] = useState<
+    "usdc_to_xlm" | "xlm_to_usdc"
+  >("usdc_to_xlm");
+  const [swapAmount, setSwapAmount] = useState("1");
+  const [swapQuoteOut, setSwapQuoteOut] = useState<string | null>(null);
+  const [swapQuoteLoading, setSwapQuoteLoading] = useState(false);
+  const [swapQuoteError, setSwapQuoteError] = useState<string | null>(null);
+  const [fundingAsset, setFundingAsset] = useState<"USDC" | "XLM" | null>(null);
 
-  async function getTestnetUsdc() {
-    if (!smartAccountId || isFunding) return;
-    setIsFunding(true);
+  const isFunding = fundingAsset !== null;
+
+  async function requestTestnetFaucet(asset: "USDC" | "XLM") {
+    if (!smartAccountId || fundingAsset !== null || busyAction !== null) return;
+    setFundingAsset(asset);
     setBanner(null);
     try {
       const response = await fetch("/api/veloce/faucet", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ address: smartAccountId }),
+        body: JSON.stringify({ address: smartAccountId, asset }),
       });
       const result: unknown = await response.json();
       if (
@@ -92,7 +106,7 @@ export default function WalletPage() {
           "error" in result &&
           typeof result.error === "string"
             ? result.error
-            : "Could not add Testnet USDC. Please try again.";
+            : `Could not add Testnet ${asset}. Please try again.`;
         throw new Error(message);
       }
 
@@ -102,34 +116,49 @@ export default function WalletPage() {
           : undefined;
       await recordActivityEvent({
         kind: "deposit_executed",
-        title: "Received Testnet USDC ($25.00 USDC)",
-        detail: "Added $25.00 Testnet USDC to your Spendable Wallet.",
+        title:
+          asset === "USDC"
+            ? "Received Testnet USDC ($25.00 USDC)"
+            : "Received Testnet XLM (25.00 XLM)",
+        detail:
+          asset === "USDC"
+            ? "Added $25.00 Testnet USDC to your Spendable Wallet."
+            : "Added 25.00 Testnet XLM to your Native XLM Balance.",
         ...(transactionHash ? { txHash: transactionHash } : {}),
         status: "success",
       });
       setBanner({
         tone: "success",
-        title: "$25 Testnet USDC Received",
-        detail: "Your spendable wallet balance is being refreshed.",
+        title:
+          asset === "USDC"
+            ? "$25 Testnet USDC Received"
+            : "25 Testnet XLM Received",
+        detail:
+          asset === "USDC"
+            ? "Your spendable wallet balance is being refreshed."
+            : "Your native XLM balance is being refreshed.",
         ...(transactionHash ? { txHash: transactionHash } : {}),
       });
       await refreshSnapshot(smartAccountId);
     } catch (error) {
       setBanner({
         tone: "error",
-        title: "Could not add Testnet USDC",
+        title: `Could not add Testnet ${asset}`,
         detail:
           error instanceof Error
             ? error.message
             : "Please try again shortly.",
       });
     } finally {
-      setIsFunding(false);
+      setFundingAsset(null);
     }
   }
 
   const walletUsdcStr = snapshot
     ? formatStroopsToUsdc(snapshot.usdcBalanceStroops, 2)
+    : "0.00";
+  const walletXlmStr = snapshot
+    ? formatStroopsToUsdc(snapshot.xlmBalanceStroops, 2)
     : "0.00";
   const vaultUsdcStr = snapshot
     ? formatStroopsToUsdc(snapshot.vaultBalanceStroops, 2)
@@ -143,7 +172,84 @@ export default function WalletPage() {
     : "0.00";
 
   const availableWalletStroops = snapshot?.usdcBalanceStroops ?? 0n;
+  const availableXlmStroops = snapshot?.xlmBalanceStroops ?? 0n;
   const availableVaultStroops = snapshot?.vaultBalanceStroops ?? 0n;
+
+  const swapInAsset = swapDirection === "usdc_to_xlm" ? "USDC" : "XLM";
+  const swapOutAsset = swapDirection === "usdc_to_xlm" ? "XLM" : "USDC";
+  const availableSwapInStroops =
+    swapDirection === "usdc_to_xlm"
+      ? availableWalletStroops
+      : availableXlmStroops;
+  const availableSwapInLabel =
+    swapDirection === "usdc_to_xlm" ? walletUsdcStr : walletXlmStr;
+  const swapAmountStroops = parsePositiveUsdcToStroops(swapAmount);
+  const swapExceedsBalance =
+    swapAmountStroops !== null &&
+    snapshot !== null &&
+    swapAmountStroops > availableSwapInStroops;
+  const swapBelowMin =
+    swapAmountStroops !== null && swapAmountStroops < 100_000n;
+  const isSwapAmountInvalid =
+    swapAmount.trim().length > 0 && swapAmountStroops === null;
+  const canOpenSwapQuote =
+    swapModalOpen &&
+    swapAmountStroops !== null &&
+    swapAmountStroops >= 100_000n;
+
+  useEffect(() => {
+    if (!canOpenSwapQuote || swapAmountStroops === null) return;
+    let cancelled = false;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      setSwapQuoteLoading(true);
+      setSwapQuoteError(null);
+      void fetch(
+        `/api/veloce/swap-xlm?direction=${swapDirection}&amountStroops=${swapAmountStroops.toString()}`,
+        { cache: "no-store", signal: controller.signal }
+      )
+        .then(async (res) => {
+          const json = (await res.json()) as {
+            ok?: boolean;
+            error?: string;
+            quote?: { expectedOutFormatted?: string };
+          };
+          if (cancelled) return;
+          if (!res.ok || !json.ok || !json.quote?.expectedOutFormatted) {
+            throw new Error(json.error || "Unable to fetch live DEX rate.");
+          }
+          setSwapQuoteOut(json.quote.expectedOutFormatted);
+        })
+        .catch((err) => {
+          if (cancelled || controller.signal.aborted) return;
+          setSwapQuoteOut(null);
+          setSwapQuoteError(
+            err instanceof Error
+              ? err.message
+              : "Could not load Stellar DEX quote right now."
+          );
+        })
+        .finally(() => {
+          if (!cancelled) setSwapQuoteLoading(false);
+        });
+    }, 180);
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [canOpenSwapQuote, swapDirection, swapAmountStroops]);
+
+  async function handleSwapSubmit() {
+    if (busyAction !== null) return;
+    const ok = await swapAssetsAction(swapDirection, swapAmount);
+    if (ok) {
+      setSwapModalOpen(false);
+      setSwapAmount("1");
+      setSwapQuoteOut(null);
+    }
+  }
 
   const vaultAmountStroops = parsePositiveUsdcToStroops(vaultAmount);
   const vaultMaxStroops =
@@ -158,21 +264,28 @@ export default function WalletPage() {
   const isVaultBusy =
     busyAction === "ownerDeposit" || busyAction === "ownerWithdraw";
 
+  const selectedSendAssetStroops =
+    sendAsset === "XLM" ? availableXlmStroops : availableWalletStroops;
+  const selectedSendAssetLabel =
+    sendAsset === "XLM" ? walletXlmStr : walletUsdcStr;
   const sendAmountStroops = parsePositiveUsdcToStroops(sendAmount);
   const exceedsSpendableBalance =
     sendAmountStroops !== null &&
     snapshot !== null &&
-    sendAmountStroops > availableWalletStroops;
+    sendAmountStroops > selectedSendAssetStroops;
   const isSendAmountInvalid =
     sendAmount.trim().length > 0 && sendAmountStroops === null;
   const cleanRecipient = sendRecipient.trim();
   const isRecipientFormatValid =
     cleanRecipient.length === 0 ||
-    (/^[CGM][A-Z2-7]{55,}$/.test(cleanRecipient) &&
+    ((StrKey.isValidEd25519PublicKey(cleanRecipient) ||
+      StrKey.isValidContract(cleanRecipient) ||
+      StrKey.isValidMed25519PublicKey(cleanRecipient)) &&
       cleanRecipient !== smartAccountId);
 
   async function handleSendSubmit() {
-    const ok = await ownerTransferAction(sendRecipient, sendAmount);
+    if (busyAction !== null) return;
+    const ok = await ownerTransferAction(sendRecipient, sendAmount, sendAsset);
     if (ok) {
       setSendModalOpen(false);
       setSendRecipient("");
@@ -397,6 +510,57 @@ export default function WalletPage() {
                           </Text>
                         </VStack>
                       </Grid>
+
+                      <Divider />
+
+                      <VStack gap={2} width="100%">
+                        <HStack
+                          align="center"
+                          justify="between"
+                          wrap="wrap"
+                          gap={3}
+                          width="100%"
+                        >
+                          <VStack gap={0.5} className="min-w-0">
+                            <Text size="xsm" className="text-[#7C7C84]">
+                              Native XLM Balance
+                            </Text>
+                            <HStack align="center" gap={2} wrap="wrap">
+                              <Text
+                                size="lg"
+                                weight="semibold"
+                                className="text-[#111113]"
+                                hasTabularNumbers
+                              >
+                                {walletXlmStr} XLM
+                              </Text>
+                              <Badge variant="green" label="$0.00 User XLM Gas" />
+                            </HStack>
+                          </VStack>
+
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            label={
+                              busyAction === "swapXlm"
+                                ? "Swapping..."
+                                : "Swap USDC <-> XLM"
+                            }
+                            icon={<ArrowLeftRight className="h-3.5 w-3.5" />}
+                            isLoading={busyAction === "swapXlm"}
+                            isDisabled={busyAction !== null || isFunding}
+                            onClick={() => {
+                              setSwapQuoteOut(null);
+                              setSwapQuoteError(null);
+                              setSwapModalOpen(true);
+                            }}
+                          />
+                        </HStack>
+
+                        <Text size="2xs" className="text-[#475569]">
+                          Swap between Spendable USDC and Native XLM on Stellar DEX with $0.00 User XLM gas.
+                        </Text>
+                      </VStack>
                     </VStack>
                   </VStack>
 
@@ -404,33 +568,50 @@ export default function WalletPage() {
                     <VStack className="veloce-btn-wrap" width="100%">
                       <Button
                         variant="primary"
-                        label="Send USDC"
+                        label="Send USDC / XLM"
                         icon={<Send className="h-4 w-4" />}
-                        isDisabled={busyAction !== null}
+                        isDisabled={busyAction !== null || isFunding}
                         onClick={() => setSendModalOpen(true)}
                         width="100%"
                       />
                     </VStack>
-                    <Grid columns={{ minWidth: 140, max: 2 }} width="100%" gap={2}>
+                    <Grid columns={{ minWidth: 130, max: 2 }} width="100%" gap={2}>
                       <Button
                         variant="secondary"
                         size="sm"
-                        label={isFunding ? "Funding..." : "Get $25 Testnet USDC"}
-                        isLoading={isFunding}
-                        isDisabled={!smartAccountId || isFunding}
-                        onClick={() => void getTestnetUsdc()}
+                        label={
+                          fundingAsset === "USDC"
+                            ? "Adding USDC..."
+                            : "Get $25 Testnet USDC"
+                        }
+                        isLoading={fundingAsset === "USDC"}
+                        isDisabled={!smartAccountId || isFunding || busyAction !== null}
+                        onClick={() => void requestTestnetFaucet("USDC")}
                         width="100%"
                       />
                       <Button
-                        as={NextLink}
-                        href="/transfers"
                         variant="secondary"
                         size="sm"
-                        label="Add Funds"
-                        endContent={<ArrowRight className="h-3.5 w-3.5" />}
+                        label={
+                          fundingAsset === "XLM"
+                            ? "Adding XLM..."
+                            : "Get 25 Testnet XLM"
+                        }
+                        isLoading={fundingAsset === "XLM"}
+                        isDisabled={!smartAccountId || isFunding || busyAction !== null}
+                        onClick={() => void requestTestnetFaucet("XLM")}
                         width="100%"
                       />
                     </Grid>
+                    <Button
+                      as={NextLink}
+                      href="/transfers"
+                      variant="ghost"
+                      size="sm"
+                      label="Send & Receive Across Chains"
+                      endContent={<ArrowRight className="h-3.5 w-3.5" />}
+                      width="100%"
+                    />
                   </VStack>
                 </VStack>
               </Card>
@@ -596,7 +777,190 @@ export default function WalletPage() {
         </VStack>
       </Section>
 
-      {/* Send / Spend USDC Modal */}
+      {/* Swap USDC <-> XLM Modal */}
+      <Dialog
+        isOpen={swapModalOpen}
+        onOpenChange={(isOpen) => {
+          if (!isOpen && busyAction !== "swapXlm") {
+            setSwapModalOpen(false);
+          }
+        }}
+        width="min(480px, calc(100vw - 2rem))"
+        padding={5}
+        purpose="form"
+      >
+        <VStack gap={4} width="100%">
+          <DialogHeader
+            title="Swap USDC & XLM"
+            subtitle="Convert between Spendable USDC and Native XLM using live Stellar DEX liquidity ($0.00 User XLM gas)."
+            onOpenChange={(isOpen) => {
+              if (!isOpen && busyAction !== "swapXlm") {
+                setSwapModalOpen(false);
+              }
+            }}
+            hasDivider
+          />
+
+          <SegmentedControl
+            label="Swap Direction"
+            value={swapDirection}
+            onChange={(next) => {
+              if (next === "usdc_to_xlm" || next === "xlm_to_usdc") {
+                setSwapDirection(next);
+                setSwapQuoteOut(null);
+                setSwapQuoteError(null);
+              }
+            }}
+            layout="fill"
+            size="sm"
+          >
+            <SegmentedControlItem value="usdc_to_xlm" label="USDC -> XLM" />
+            <SegmentedControlItem value="xlm_to_usdc" label="XLM -> USDC" />
+          </SegmentedControl>
+
+          <HStack
+            align="center"
+            justify="between"
+            width="100%"
+            className="rounded-xl border border-[#E9E9EE] bg-[#F7F7FA] px-4 py-2.5"
+          >
+            <Text size="xsm" className="text-[#475569]">
+              Available {swapInAsset}
+            </Text>
+            <Text
+              size="sm"
+              weight="semibold"
+              hasTabularNumbers
+              className="text-[#111113]"
+            >
+              {swapInAsset === "USDC"
+                ? `$${availableSwapInLabel} USDC`
+                : `${availableSwapInLabel} XLM`}
+            </Text>
+          </HStack>
+
+          <HStack align="end" gap={2} width="100%">
+            <VStack className="min-w-0 flex-1">
+              <TextInput
+                label={`Amount to Swap (${swapInAsset})`}
+                value={swapAmount}
+                onChange={(val) => {
+                  setSwapAmount(val);
+                  setSwapQuoteOut(null);
+                  setSwapQuoteError(null);
+                }}
+                placeholder="1.00"
+                inputMode="decimal"
+                width="100%"
+              />
+            </VStack>
+            <Button
+              variant="secondary"
+              size="sm"
+              label="Max"
+              isDisabled={
+                availableSwapInStroops <= 0n || busyAction === "swapXlm"
+              }
+              onClick={() => {
+                setSwapAmount(availableSwapInLabel);
+                setSwapQuoteOut(null);
+                setSwapQuoteError(null);
+              }}
+            />
+          </HStack>
+
+          {swapExceedsBalance && (
+            <Text size="xsm" className="text-rose-600">
+              {swapInAsset === "USDC"
+                ? `Exceeds available wallet USDC ($${walletUsdcStr})`
+                : `Exceeds available native XLM (${walletXlmStr} XLM)`}
+            </Text>
+          )}
+          {swapBelowMin && !isSwapAmountInvalid && (
+            <Text size="xsm" className="text-rose-600">
+              {swapInAsset === "USDC"
+                ? "Minimum swap amount is $0.01 USDC."
+                : "Minimum swap amount is 0.01 XLM."}
+            </Text>
+          )}
+          {isSwapAmountInvalid && (
+            <Text size="xsm" className="text-rose-600">
+              Enter a valid positive {swapInAsset} amount (up to 7 decimal places).
+            </Text>
+          )}
+
+          <Card
+            padding={4}
+            variant="muted"
+            className="rounded-xl border border-[#E9E9EE] bg-[#F8F9FA]"
+          >
+            <VStack gap={2} width="100%">
+              <HStack align="center" justify="between" width="100%">
+                <Text size="xsm" className="text-[#475569]">
+                  Estimated Receive
+                </Text>
+                <Text
+                  size="sm"
+                  weight="semibold"
+                  hasTabularNumbers
+                  className="text-[#111113]"
+                >
+                  {swapQuoteLoading
+                    ? "Quoting Stellar DEX..."
+                    : swapQuoteOut && !isSwapAmountInvalid && !swapBelowMin
+                      ? swapOutAsset === "USDC"
+                        ? `~$${swapQuoteOut} USDC`
+                        : `~${swapQuoteOut} XLM`
+                      : `-- ${swapOutAsset}`}
+                </Text>
+              </HStack>
+              <HStack align="center" justify="between" width="100%">
+                <Text size="2xs" className="text-[#7C7C84]">
+                  Network Gas Fee
+                </Text>
+                <Badge variant="green" label="$0.00 User XLM" />
+              </HStack>
+              {swapQuoteError && (
+                <Text size="2xs" className="text-rose-600">
+                  {swapQuoteError}
+                </Text>
+              )}
+            </VStack>
+          </Card>
+
+          <Grid columns={{ minWidth: 140, max: 2 }} gap={3} width="100%">
+            <Button
+              variant="secondary"
+              label="Cancel"
+              isDisabled={busyAction === "swapXlm"}
+              onClick={() => setSwapModalOpen(false)}
+              width="100%"
+            />
+            <Button
+              variant="primary"
+              label={
+                busyAction === "swapXlm"
+                  ? "Swapping..."
+                  : `Swap ${swapInAsset} to ${swapOutAsset}`
+              }
+              icon={<ArrowLeftRight className="h-4 w-4" />}
+              isLoading={busyAction === "swapXlm"}
+              isDisabled={
+                swapAmountStroops === null ||
+                swapBelowMin ||
+                swapExceedsBalance ||
+                swapQuoteLoading ||
+                Boolean(swapQuoteError) ||
+                (busyAction !== null && busyAction !== "swapXlm")
+              }
+              onClick={() => void handleSwapSubmit()}
+              width="100%"
+            />
+          </Grid>
+        </VStack>
+      </Dialog>
+
+      {/* Send / Spend USDC or XLM Modal */}
       <Dialog
         isOpen={sendModalOpen}
         onOpenChange={(isOpen) => {
@@ -610,8 +974,8 @@ export default function WalletPage() {
       >
         <VStack gap={4} width="100%">
           <DialogHeader
-            title="Send / Spend USDC"
-            subtitle="Send directly from your Spendable Wallet USDC using your owner passkey ($0.00 User XLM)."
+            title={`Send / Spend ${sendAsset}`}
+            subtitle={`Send ${sendAsset} directly from your Spendable Wallet using your owner passkey ($0.00 User XLM).`}
             onOpenChange={(isOpen) => {
               if (!isOpen && busyAction !== "ownerTransfer") {
                 setSendModalOpen(false);
@@ -620,6 +984,21 @@ export default function WalletPage() {
             hasDivider
           />
 
+          <SegmentedControl
+            label="Asset"
+            value={sendAsset}
+            onChange={(next) => {
+              if (next === "USDC" || next === "XLM") {
+                setSendAsset(next);
+              }
+            }}
+            layout="fill"
+            size="sm"
+          >
+            <SegmentedControlItem value="USDC" label="USDC" />
+            <SegmentedControlItem value="XLM" label="XLM" />
+          </SegmentedControl>
+
           <HStack
             align="center"
             justify="between"
@@ -627,7 +1006,7 @@ export default function WalletPage() {
             className="rounded-xl border border-[#E9E9EE] bg-[#F7F7FA] px-4 py-2.5"
           >
             <Text size="xsm" className="text-[#475569]">
-              Spendable Wallet USDC
+              {sendAsset === "USDC" ? "Spendable Wallet USDC" : "Native XLM Balance"}
             </Text>
             <Text
               size="sm"
@@ -635,7 +1014,9 @@ export default function WalletPage() {
               hasTabularNumbers
               className="text-[#111113]"
             >
-              ${walletUsdcStr} USDC
+              {sendAsset === "USDC"
+                ? `$${selectedSendAssetLabel} USDC`
+                : `${selectedSendAssetLabel} XLM`}
             </Text>
           </HStack>
 
@@ -657,7 +1038,7 @@ export default function WalletPage() {
           <HStack align="end" gap={2} width="100%">
             <VStack className="min-w-0 flex-1">
               <TextInput
-                label="Amount (USDC)"
+                label={`Amount (${sendAsset})`}
                 value={sendAmount}
                 onChange={(val) => setSendAmount(val)}
                 placeholder="1.00"
@@ -670,20 +1051,22 @@ export default function WalletPage() {
               size="sm"
               label="Max"
               isDisabled={
-                availableWalletStroops <= 0n || busyAction === "ownerTransfer"
+                selectedSendAssetStroops <= 0n || busyAction === "ownerTransfer"
               }
-              onClick={() => setSendAmount(walletUsdcStr)}
+              onClick={() => setSendAmount(selectedSendAssetLabel)}
             />
           </HStack>
 
           {exceedsSpendableBalance && (
             <Text size="xsm" className="text-rose-600">
-              Exceeds available wallet USDC (${walletUsdcStr})
+              {sendAsset === "USDC"
+                ? `Exceeds available wallet USDC ($${walletUsdcStr})`
+                : `Exceeds available native XLM (${walletXlmStr} XLM)`}
             </Text>
           )}
           {isSendAmountInvalid && !exceedsSpendableBalance && (
             <Text size="xsm" className="text-rose-600">
-              Enter a valid positive USDC amount (up to 7 decimal places).
+              Enter a valid positive {sendAsset} amount (up to 7 decimal places).
             </Text>
           )}
 
@@ -698,7 +1081,9 @@ export default function WalletPage() {
             <Button
               variant="primary"
               label={
-                busyAction === "ownerTransfer" ? "Sending USDC..." : "Send USDC"
+                busyAction === "ownerTransfer"
+                  ? `Sending ${sendAsset}...`
+                  : `Send ${sendAsset}`
               }
               icon={<Fingerprint className="h-4 w-4" />}
               isLoading={busyAction === "ownerTransfer"}

@@ -205,6 +205,10 @@ export interface StealthAnnouncementRecord {
   burnTxHash: string;
   amountUsdc: string;
   timestamp: string;
+  recipientMainAddress?: string;
+  baseTxHash?: string;
+  claimed?: boolean;
+  claimTxHash?: string;
 }
 
 export interface MatchedStealthPayment {

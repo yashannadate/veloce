@@ -70,6 +70,7 @@ const globalStore = globalThis as unknown as {
   __veloceDailyRelaySpend?: Map<string, bigint>;
   __veloceStealthAnnouncements?: StealthAnnouncementRecord[];
   __veloceStealthLoaded?: boolean;
+  __veloceClaimedXlmSwaps?: Set<string>;
   __veloceDbWriteQueue?: Promise<void>;
 };
 
@@ -87,7 +88,8 @@ export interface RelayIntentRecord {
 function persistDatabase(
   sessions: Map<string, PublicVeloceSessionRecord>,
   intents: Map<string, RelayIntentRecord>,
-  announcements: StealthAnnouncementRecord[] = globalStore.__veloceStealthAnnouncements ?? []
+  announcements: StealthAnnouncementRecord[] = globalStore.__veloceStealthAnnouncements ?? [],
+  claimedXlmSwaps: Set<string> = globalStore.__veloceClaimedXlmSwaps ?? new Set<string>()
 ): void {
   const spend = globalStore.__veloceDailyRelaySpend ?? new Map<string, bigint>();
   const payload = JSON.stringify({
@@ -95,9 +97,75 @@ function persistDatabase(
     relayIntents: Array.from(intents.values()).slice(-5_000),
     dailySponsorSpend: Object.fromEntries(spend.entries().map(([day, amount]) => [day, amount.toString()])),
     stealthAnnouncements: announcements.slice(0, MAX_STEALTH_ANNOUNCEMENTS),
+    claimedXlmSwaps: Array.from(claimedXlmSwaps).slice(-2_000),
   }, null, 2);
   fs.writeFileSync(DB_TEMP_PATH, payload, { encoding: "utf8", mode: 0o600 });
   fs.renameSync(DB_TEMP_PATH, DB_FILE_PATH);
+}
+
+function getClaimedXlmSwapsSet(): Set<string> {
+  if (!globalStore.__veloceClaimedXlmSwaps) {
+    globalStore.__veloceClaimedXlmSwaps = new Set<string>();
+    try {
+      if (fs.existsSync(DB_FILE_PATH)) {
+        const parsed = JSON.parse(fs.readFileSync(DB_FILE_PATH, "utf8")) as {
+          claimedXlmSwaps?: string[];
+        };
+        for (const txHash of parsed.claimedXlmSwaps ?? []) {
+          if (typeof txHash === "string" && txHash) {
+            globalStore.__veloceClaimedXlmSwaps.add(txHash.toLowerCase());
+          }
+        }
+      }
+    } catch {
+      // Keep empty in-memory set if temp file cannot be parsed.
+    }
+  }
+  return globalStore.__veloceClaimedXlmSwaps;
+}
+
+export async function claimXlmSwapTx(xlmDepositTxHash: string): Promise<boolean> {
+  const normalized = xlmDepositTxHash.trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(normalized)) {
+    return false;
+  }
+  return withRelayIntentLock(() => {
+    const swaps = getClaimedXlmSwapsSet();
+    if (swaps.has(normalized)) {
+      return false;
+    }
+    swaps.add(normalized);
+    try {
+      persistDatabase(
+        getSessionMap(),
+        getRelayIntentMap(),
+        globalStore.__veloceStealthAnnouncements ?? [],
+        swaps
+      );
+    } catch {
+      swaps.delete(normalized);
+      return false;
+    }
+    return true;
+  });
+}
+
+export async function releaseXlmSwapTx(xlmDepositTxHash: string): Promise<void> {
+  const normalized = xlmDepositTxHash.trim().toLowerCase();
+  await withRelayIntentLock(() => {
+    const swaps = getClaimedXlmSwapsSet();
+    if (!swaps.delete(normalized)) return;
+    try {
+      persistDatabase(
+        getSessionMap(),
+        getRelayIntentMap(),
+        globalStore.__veloceStealthAnnouncements ?? [],
+        swaps
+      );
+    } catch {
+      // Non-fatal persistence fallback.
+    }
+  });
 }
 
 function getRelayIntentMap(): Map<string, RelayIntentRecord> {
@@ -192,7 +260,12 @@ function getStealthAnnouncementList(): StealthAnnouncementRecord[] {
 
 function persistCurrentDatabase(): void {
   const sessions = globalStore.__velocePublicSessions ?? new Map<string, PublicVeloceSessionRecord>();
-  persistDatabase(sessions, getRelayIntentMap(), getStealthAnnouncementList());
+  persistDatabase(
+    sessions,
+    getRelayIntentMap(),
+    getStealthAnnouncementList(),
+    getClaimedXlmSwapsSet()
+  );
 }
 
 export async function claimRelayIntent(input: Omit<RelayIntentRecord, "state" | "createdAt" | "updatedAt">): Promise<
@@ -309,7 +382,7 @@ export function assertNoSecretMaterial(payload: unknown): void {
     );
   }
   if (
-    /"(sessionSecret|privateKeyJwk|DEPLOYER_SECRET|OZ_RELAYER_API_KEY|spendPrivKey|viewPrivKey|stealthPrivateKey|privateKey|secret)"/.test(
+    /"(sessionSecret|privateKeyJwk|DEPLOYER_SECRET|OZ_RELAYER_API_KEY|spendPrivKey|viewPrivKey|stealthPrivateKey|ephemeralSecret|privateKey|secret)"/.test(
       serialized
     )
   ) {
@@ -317,8 +390,17 @@ export function assertNoSecretMaterial(payload: unknown): void {
   }
 }
 
-export function listStealthAnnouncements(): StealthAnnouncementRecord[] {
-  return [...getStealthAnnouncementList()];
+export function listStealthAnnouncements(
+  recipientMainAddress?: string
+): StealthAnnouncementRecord[] {
+  const all = [...getStealthAnnouncementList()];
+  const filterAddr = recipientMainAddress?.trim().toLowerCase();
+  if (!filterAddr) {
+    return all;
+  }
+  return all.filter(
+    (row) => row.recipientMainAddress?.trim().toLowerCase() === filterAddr
+  );
 }
 
 export function publishStealthAnnouncement(input: {
@@ -328,6 +410,10 @@ export function publishStealthAnnouncement(input: {
   burnTxHash: string;
   amountUsdc: string;
   timestamp?: string;
+  recipientMainAddress?: string;
+  baseTxHash?: string;
+  claimed?: boolean;
+  claimTxHash?: string;
 }): StealthAnnouncementRecord {
   assertNoSecretMaterial(input);
 
@@ -336,6 +422,9 @@ export function publishStealthAnnouncement(input: {
   const stealthAddress = input.stealthAddress.trim();
   const burnTxHash = input.burnTxHash.trim();
   const amountUsdc = input.amountUsdc.trim();
+  const recipientMainAddress = input.recipientMainAddress?.trim().toLowerCase();
+  const baseTxHash = input.baseTxHash?.trim();
+  const claimTxHash = input.claimTxHash?.trim();
 
   if (!/^0x(02|03)[0-9a-fA-F]{64}$/.test(ephemeralPubKey)) {
     throw new Error("Invalid compressed secp256k1 ephemeralPubKey (expected 0x02/03...).");
@@ -346,8 +435,17 @@ export function publishStealthAnnouncement(input: {
   if (!/^0x[0-9a-fA-F]{40}$/.test(stealthAddress)) {
     throw new Error("Invalid Base Sepolia stealthAddress (expected 0x...).");
   }
+  if (recipientMainAddress && !/^0x[0-9a-fA-F]{40}$/.test(recipientMainAddress)) {
+    throw new Error("Invalid recipientMainAddress (expected 0x...).");
+  }
   if (!/^(0x)?[0-9a-fA-F]{64}$/.test(burnTxHash)) {
     throw new Error("Invalid burnTxHash (expected 64-hex hash).");
+  }
+  if (baseTxHash && !/^0x[0-9a-fA-F]{64}$/.test(baseTxHash)) {
+    throw new Error("Invalid baseTxHash (expected 0x-prefixed 64-hex hash).");
+  }
+  if (claimTxHash && !/^0x[0-9a-fA-F]{64}$/.test(claimTxHash)) {
+    throw new Error("Invalid claimTxHash (expected 0x-prefixed 64-hex hash).");
   }
   if (!/^\d+(?:\.\d{1,7})?$/.test(amountUsdc)) {
     throw new Error("Invalid amountUsdc for stealth announcement.");
@@ -371,12 +469,64 @@ export function publishStealthAnnouncement(input: {
     burnTxHash,
     amountUsdc,
     timestamp: input.timestamp ?? new Date().toISOString(),
+    ...(recipientMainAddress ? { recipientMainAddress } : {}),
+    ...(baseTxHash ? { baseTxHash } : {}),
+    claimed: Boolean(input.claimed),
+    ...(claimTxHash ? { claimTxHash } : {}),
   };
 
   const next = [record, ...list].slice(0, MAX_STEALTH_ANNOUNCEMENTS);
   globalStore.__veloceStealthAnnouncements = next;
   persistCurrentDatabase();
   return record;
+}
+
+export function updateStealthAnnouncement(
+  filter: {
+    id?: string;
+    burnTxHash?: string;
+    stealthAddress?: string;
+  },
+  patch: {
+    baseTxHash?: string;
+    claimed?: boolean;
+    claimTxHash?: string;
+  }
+): StealthAnnouncementRecord | null {
+  assertNoSecretMaterial({ filter, patch });
+  const list = getStealthAnnouncementList();
+  const idx = list.findIndex((row) => {
+    if (filter.id && row.id === filter.id) return true;
+    if (filter.burnTxHash && filter.stealthAddress) {
+      return (
+        row.burnTxHash.toLowerCase() === filter.burnTxHash.trim().toLowerCase() &&
+        row.stealthAddress.toLowerCase() ===
+          filter.stealthAddress.trim().toLowerCase()
+      );
+    }
+    return false;
+  });
+  if (idx === -1) return null;
+
+  const current = list[idx];
+  const nextRecord: StealthAnnouncementRecord = {
+    ...current,
+    ...(typeof patch.baseTxHash === "string" &&
+    /^0x[0-9a-fA-F]{64}$/.test(patch.baseTxHash.trim())
+      ? { baseTxHash: patch.baseTxHash.trim() }
+      : {}),
+    ...(typeof patch.claimed === "boolean" ? { claimed: patch.claimed } : {}),
+    ...(typeof patch.claimTxHash === "string" &&
+    /^0x[0-9a-fA-F]{64}$/.test(patch.claimTxHash.trim())
+      ? { claimTxHash: patch.claimTxHash.trim(), claimed: true }
+      : {}),
+  };
+
+  const nextList = [...list];
+  nextList[idx] = nextRecord;
+  globalStore.__veloceStealthAnnouncements = nextList;
+  persistCurrentDatabase();
+  return nextRecord;
 }
 
 export async function resetStealthAnnouncementsForTests(): Promise<void> {

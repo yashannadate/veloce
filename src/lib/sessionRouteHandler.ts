@@ -4,6 +4,7 @@ import {
   listPublicSessions,
   listStealthAnnouncements,
   publishStealthAnnouncement,
+  updateStealthAnnouncement,
   upsertPublicSession,
   type SessionEventKind,
 } from "./db.ts";
@@ -151,6 +152,12 @@ export async function handleSessionPost(
           typeof body.burnTxHash === "string" ? body.burnTxHash : "",
         amountUsdc:
           typeof body.amountUsdc === "string" ? body.amountUsdc : "",
+        recipientMainAddress:
+          typeof body.recipientMainAddress === "string"
+            ? body.recipientMainAddress
+            : undefined,
+        baseTxHash:
+          typeof body.baseTxHash === "string" ? body.baseTxHash : undefined,
       });
       return { status: 200, body: { success: true, data: created } };
     } catch (err) {
@@ -276,6 +283,154 @@ export async function handleSessionPost(
         success: false,
         error:
           err instanceof Error ? err.message : "Failed to persist session metadata",
+      },
+    };
+  }
+}
+
+export async function handleStealthAnnouncementsGet(
+  request: Pick<Request, "url">
+): Promise<JsonResult> {
+  const { searchParams } = new URL(request.url);
+  const recipientMainAddress =
+    searchParams.get("recipientMainAddress")?.trim() || undefined;
+  if (
+    recipientMainAddress &&
+    !/^0x[a-fA-F0-9]{40}$/.test(recipientMainAddress)
+  ) {
+    return {
+      status: 400,
+      body: { ok: false, error: "Invalid Base Sepolia address format." },
+    };
+  }
+  const announcements = listStealthAnnouncements(recipientMainAddress);
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      announcements,
+    },
+  };
+}
+
+export async function handleStealthAnnouncementsPost(
+  request: Pick<Request, "json">
+): Promise<JsonResult> {
+  let body: Record<string, unknown>;
+  try {
+    body = (await request.json()) as Record<string, unknown>;
+  } catch {
+    return {
+      status: 400,
+      body: { ok: false, error: "Invalid JSON payload." },
+    };
+  }
+
+  try {
+    assertNoSecretMaterial(body);
+    const created = publishStealthAnnouncement({
+      ephemeralPubKey:
+        typeof body.ephemeralPubKey === "string" ? body.ephemeralPubKey : "",
+      viewTag: typeof body.viewTag === "string" ? body.viewTag : "",
+      stealthAddress:
+        typeof body.stealthAddress === "string" ? body.stealthAddress : "",
+      burnTxHash:
+        typeof body.burnTxHash === "string"
+          ? body.burnTxHash
+          : typeof body.stellarTxHash === "string"
+            ? body.stellarTxHash
+            : "",
+      amountUsdc:
+        typeof body.amountUsdc === "string"
+          ? body.amountUsdc
+          : typeof body.amount === "string"
+            ? body.amount
+            : "",
+      recipientMainAddress:
+        typeof body.recipientMainAddress === "string"
+          ? body.recipientMainAddress
+          : undefined,
+      baseTxHash:
+        typeof body.baseTxHash === "string" ? body.baseTxHash : undefined,
+      claimed: typeof body.claimed === "boolean" ? body.claimed : false,
+      claimTxHash:
+        typeof body.claimTxHash === "string" ? body.claimTxHash : undefined,
+      timestamp:
+        typeof body.timestamp === "string" ? body.timestamp : undefined,
+    });
+    return {
+      status: 200,
+      body: { ok: true, announcement: created },
+    };
+  } catch (err) {
+    return {
+      status: 400,
+      body: {
+        ok: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : "Failed to persist stealth payment announcement.",
+      },
+    };
+  }
+}
+
+export async function handleStealthAnnouncementsPatch(
+  request: Pick<Request, "json">
+): Promise<JsonResult> {
+  let body: Record<string, unknown>;
+  try {
+    body = (await request.json()) as Record<string, unknown>;
+  } catch {
+    return {
+      status: 400,
+      body: { ok: false, error: "Invalid JSON payload." },
+    };
+  }
+
+  try {
+    const updated = updateStealthAnnouncement(
+      {
+        id: typeof body.id === "string" ? body.id : undefined,
+        burnTxHash:
+          typeof body.burnTxHash === "string"
+            ? body.burnTxHash
+            : typeof body.stellarTxHash === "string"
+              ? body.stellarTxHash
+              : undefined,
+        stealthAddress:
+          typeof body.stealthAddress === "string"
+            ? body.stealthAddress
+            : undefined,
+      },
+      {
+        baseTxHash:
+          typeof body.baseTxHash === "string" ? body.baseTxHash : undefined,
+        claimed: typeof body.claimed === "boolean" ? body.claimed : undefined,
+        claimTxHash:
+          typeof body.claimTxHash === "string" ? body.claimTxHash : undefined,
+      }
+    );
+    if (!updated) {
+      return {
+        status: 404,
+        body: { ok: false, error: "Stealth announcement not found." },
+      };
+    }
+    return {
+      status: 200,
+      body: { ok: true, announcement: updated },
+    };
+  } catch (err) {
+    return {
+      status: 400,
+      body: {
+        ok: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : "Failed to update stealth payment announcement.",
       },
     };
   }

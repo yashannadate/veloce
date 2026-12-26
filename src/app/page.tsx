@@ -50,7 +50,7 @@ const SHOWCASE_ITEMS: ShowcaseItem[] = [
     id: 0,
     title: "Wallet & Vault",
     description:
-      "Hardware-backed WebAuthn passkeys create and recover Stellar smart accounts with separated savings vaults and zero seed phrases.",
+      "Hardware-backed WebAuthn passkeys manage Stellar smart accounts with Spendable USDC, native XLM visibility, gasless USDC/XLM sends, 1-tap USDC <-> XLM DEX swaps, and isolated vault savings.",
     route: "/wallet",
     ctaLabel: "Open Wallet & Vault",
     icon: "passkey",
@@ -59,7 +59,7 @@ const SHOWCASE_ITEMS: ShowcaseItem[] = [
     id: 1,
     title: "Send & Receive",
     description:
-      "Move USDC from Stellar to any Base Sepolia wallet with zero XLM and optional one-time stealth privacy.",
+      "Move USDC via Circle CCTP across Base, Ethereum, Arbitrum, Optimism, and Polygon with automatic Base Sepolia settlement, $0.00 User XLM, and optional one-time stealth privacy.",
     route: "/transfers",
     ctaLabel: "Open Send & Receive",
     icon: "rails",
@@ -94,13 +94,13 @@ const APPROACH_PILLARS = [
   {
     title: "Protect Savings in Vaults",
     description:
-      "Separate everyday spending funds from locked vault savings that only your biometric passkey can withdraw.",
+      "Separate spendable USDC and native XLM (with 1-tap USDC <-> XLM DEX swaps) from locked vault savings that only your passkey can withdraw.",
     icon: Landmark,
   },
   {
     title: "Move USDC Across Chains",
     description:
-      "Send USDC from Stellar to any Base Sepolia wallet with zero XLM required and one-tap stealth privacy.",
+      "Route Circle CCTP USDC across Base, Ethereum, Arbitrum, Optimism, and Polygon with automatic Base Sepolia settlement and one-tap stealth privacy.",
     icon: Globe,
   },
   {
@@ -115,7 +115,7 @@ const WORKSPACE_DIRECTORY = [
   {
     title: "Wallet & Vault",
     description:
-      "Create or reconnect passkey wallets, inspect spendable vs. vaulted USDC balances, withdraw directly as owner, and renew persistent storage.",
+      "Create or reconnect passkey wallets, track spendable USDC and native XLM balances, run 1-tap USDC <-> XLM DEX swaps, send USDC or XLM gaslessly, and manage Protected Vault deposits and withdrawals.",
     href: "/wallet",
     cta: "Open Wallet & Vault",
     icon: Wallet,
@@ -131,7 +131,7 @@ const WORKSPACE_DIRECTORY = [
   {
     title: "Send & Receive",
     description:
-      "Send USDC from Stellar directly to any Base Sepolia wallet with zero XLM or enable one-time stealth privacy.",
+      "Send Circle CCTP USDC across Base, Ethereum, Arbitrum, Optimism, and Polygon with auto-settled Base Sepolia delivery and one-time stealth privacy.",
     href: "/transfers",
     cta: "Open Send & Receive",
     icon: Activity,
@@ -387,9 +387,10 @@ export default function HomePage() {
                 className="will-change-transform"
               >
                 <Text className="max-w-xl text-base leading-relaxed text-[#475569] sm:text-lg">
-                  Spin up zero-gas passkey wallets on Stellar, bridge cross-chain
-                  USDC, and automate vault deposits under fail-closed on-chain
-                  guardrails.
+                  Spin up zero-gas passkey wallets on Stellar, run 1-tap
+                  USDC &lt;-&gt; XLM DEX swaps, route Circle CCTP USDC across
+                  Base, Ethereum, Arbitrum, Optimism, and Polygon, and protect
+                  funds under fail-closed on-chain guardrails.
                 </Text>
               </MotionVStack>
 
@@ -715,7 +716,7 @@ export default function HomePage() {
                                   Cross-Chain USDC Bridge
                                 </Text>
                                 <Text size="2xs" className="text-[#475569]">
-                                  Stellar → Base Sepolia · $0.00 User XLM
+                                  Base, ETH, Arb, OP &amp; Polygon · $0.00 User XLM
                                 </Text>
                               </VStack>
                             </HStack>
@@ -1135,7 +1136,7 @@ export default function HomePage() {
                           className="rounded-xl border border-[#ECEEF2] bg-[#F7F6FA] px-3.5 py-2.5"
                         >
                           <Text size="xsm" weight="medium" className="text-[#111113]">
-                            From: Stellar → To: Base Sepolia
+                            Stellar → Base, ETH, Arb, OP &amp; Polygon
                           </Text>
                           <Badge variant="green" label="No XLM Needed ($0.00 Gas)" />
                         </HStack>
@@ -1556,8 +1557,9 @@ export default function HomePage() {
                       Cross-chain &amp; fiat onboarding
                     </Heading>
                     <Text size="sm" className="leading-relaxed text-[#475569]">
-                      Bridge USDC from EVM testnets and discover local fiat anchor
-                      flows into policy-protected accounts.
+                      Route Circle CCTP USDC across Base, Ethereum, Arbitrum,
+                      Optimism, and Polygon with auto-settled Base Sepolia
+                      delivery and anchor discovery.
                     </Text>
                   </VStack>
 
@@ -1592,7 +1594,7 @@ export default function HomePage() {
                         >
                           <VStack gap={0}>
                             <Text size="xsm" weight="semibold" className="text-[#111113]">
-                              Base Sepolia → Stellar
+                              Multi-Chain CCTP -&gt; Base Auto-Settle
                             </Text>
                             <Text size="2xs" className="text-[#7C7C84]">
                               Circle Iris V2 Attested
