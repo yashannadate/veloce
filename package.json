@@ -23,7 +23,8 @@
     "next": "^16.5.3",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "smart-account-kit": "0.11.1"
+    "smart-account-kit": "0.11.1",
+    "viem": "^2.58.15"
   },
   "devDependencies": {
     "@astryxdesign/cli": "^0.7.32",

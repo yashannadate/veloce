@@ -410,7 +410,7 @@ export default function HomePage() {
                       href="/wallet"
                       variant="primary"
                       size="lg"
-                      label="Get started"
+                      label="Get Started"
                       endContent={<ArrowRight className="h-4 w-4" />}
                     />
                   </VStack>

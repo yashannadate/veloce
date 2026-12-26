@@ -53,6 +53,13 @@ import {
   isValidEvmTxHash,
   isValidStellarTxHash,
 } from "../src/lib/cctp.ts";
+import {
+  BASE_SEPOLIA_MESSAGE_TRANSMITTER_V1,
+  BASE_SEPOLIA_MESSAGE_TRANSMITTER_V2,
+  resolveBaseSepoliaMessageTransmitter,
+  settleBaseSepoliaCctp,
+} from "../src/lib/settleBase.ts";
+import { claimStealthUsdcTransfer } from "../src/lib/claimStealth.ts";
 
 const USDC = "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
 const SMART_ACCOUNT = "CDZVZSUALLPJI5E65BC4SPGH3PQZ5URKBPZUMJYZ35MKQ5U62ZFRIKVY";
@@ -1144,4 +1151,93 @@ test("encodeReceiveMessageCalldata encodes CCTP receiveMessage(bytes,bytes) and 
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+test("settleBaseSepoliaCctp selects CCTP V1/V2 transmitter, confirms relay receipt, and handles missing/unfunded relayer keys", async () => {
+  const v1Msg = "0x00000000" + "aa".repeat(40);
+  const v2Msg = "0x00000001" + "bb".repeat(40);
+  const validAtt = "0x" + "cc".repeat(65);
+  assert.equal(
+    resolveBaseSepoliaMessageTransmitter(v1Msg),
+    BASE_SEPOLIA_MESSAGE_TRANSMITTER_V1
+  );
+  assert.equal(
+    resolveBaseSepoliaMessageTransmitter(v2Msg),
+    BASE_SEPOLIA_MESSAGE_TRANSMITTER_V2
+  );
+
+  // 1. Invalid payload rejected with 400
+  const invalidRes = await settleBaseSepoliaCctp({ message: "bad", attestation: validAtt });
+  assert.equal(invalidRes.status, 400);
+  assert.equal(invalidRes.body.ok, false);
+
+  // 2. Missing relayer key triggers graceful fallbackRequired: true
+  const missingKeyRes = await settleBaseSepoliaCctp(
+    { message: v2Msg, attestation: validAtt },
+    { relayerKey: "" }
+  );
+  assert.equal(missingKeyRes.status, 200);
+  assert.equal(missingKeyRes.body.ok, false);
+  assert.equal(missingKeyRes.body.fallbackRequired, true);
+
+  // 3. Insufficient ETH gas triggers fallbackRequired: true
+  const noEthRes = await settleBaseSepoliaCctp(
+    { message: v2Msg, attestation: validAtt },
+    {
+      relayerKey: "0x" + "11".repeat(32),
+      submitReceiveMessage: async () => {
+        throw new Error("INSUFFICIENT_FUNDS_ZERO_ETH");
+      },
+    }
+  );
+  assert.equal(noEthRes.status, 200);
+  assert.equal(noEthRes.body.ok, false);
+  assert.equal(noEthRes.body.fallbackRequired, true);
+
+  // 4. Successful auto-settlement returns { ok: true, txHash } targeting MessageTransmitterV2
+  let calledContract = "";
+  const okRes = await settleBaseSepoliaCctp(
+    { message: v2Msg, attestation: validAtt },
+    {
+      relayerKey: "0x" + "22".repeat(32),
+      submitReceiveMessage: async ({ contractAddress }) => {
+        calledContract = contractAddress;
+        return { txHash: "0x" + "ab".repeat(32) };
+      },
+    }
+  );
+  assert.equal(calledContract, BASE_SEPOLIA_MESSAGE_TRANSMITTER_V2);
+  assert.equal(okRes.status, 200);
+  assert.equal(okRes.body.ok, true);
+  assert.equal(okRes.body.txHash, "0x" + "ab".repeat(32));
+});
+
+test("claimStealthUsdcTransfer validates EIP-3009 claims, handles missing relayer key, and returns swept txHash", async () => {
+  const validPayload = {
+    from: "0x" + "11".repeat(20),
+    to: "0x" + "22".repeat(20),
+    value: "2000000",
+    validAfter: "0",
+    validBefore: "4102444800",
+    nonce: "0x" + "aa".repeat(32),
+    v: 27,
+    r: "0x" + "bb".repeat(32),
+    s: "0x" + "cc".repeat(32),
+  };
+
+  const invalid = await claimStealthUsdcTransfer({ ...validPayload, from: "bad" });
+  assert.equal(invalid.status, 400);
+  assert.equal(invalid.body.ok, false);
+
+  const missingKey = await claimStealthUsdcTransfer(validPayload, { relayerKey: "" });
+  assert.equal(missingKey.status, 200);
+  assert.equal(missingKey.body.ok, false);
+
+  const ok = await claimStealthUsdcTransfer(validPayload, {
+    relayerKey: "0x" + "33".repeat(32),
+    submitTransferWithAuth: async () => ({ txHash: "0x" + "cd".repeat(32) }),
+  });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.body.ok, true);
+  assert.equal(ok.body.txHash, "0x" + "cd".repeat(32));
 });

@@ -1,12 +1,15 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import NextLink from "next/link";
 import { motion } from "framer-motion";
+import { parseSignature, type Address, type Hex } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
 import { Badge } from "@astryxdesign/core/Badge";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
+import { Divider } from "@astryxdesign/core/Divider";
 import { Grid } from "@astryxdesign/core/Grid";
 import { Heading } from "@astryxdesign/core/Heading";
 import { HStack } from "@astryxdesign/core/HStack";
@@ -17,17 +20,12 @@ import { TextInput } from "@astryxdesign/core/TextInput";
 import { VStack } from "@astryxdesign/core/VStack";
 import {
   ArrowRight,
-  Check,
   CheckCircle2,
   ChevronDown,
-  Copy,
   ExternalLink,
-  Eye,
-  EyeOff,
   Fuel,
   Globe,
   Inbox,
-  KeyRound,
   RefreshCw,
   Send,
   ShieldCheck,
@@ -36,9 +34,8 @@ import {
 import { VeloceShell } from "@/components/VeloceShell";
 import { useVeloce } from "@/components/VeloceProvider";
 import {
-  BASE_SEPOLIA_MESSAGE_TRANSMITTER_V2,
+  CCTP_SOURCE_CHAINS,
   STELLAR_TESTNET_CCTP_DOMAIN,
-  encodeReceiveMessageCalldata,
   type BaseSepoliaDeliveryStatus,
   type CctpAttestationResult,
 } from "@/lib/cctp";
@@ -72,7 +69,10 @@ type PayQuoteResponse = SignedFeeQuote & {
 type TransferTab = "send" | "inbox";
 
 const RECIPIENT_STEALTH_MAP_KEY = "veloce:stealth-recipient-bundles:v1";
+const CLAIMED_STEALTH_TX_MAP_KEY = "veloce:claimed-stealth-txs:v1";
 const EVM_ADDRESS_REGEX = /^0x[a-fA-F0-9]{40}$/;
+const BASE_SEPOLIA_USDC_ADDRESS = CCTP_SOURCE_CHAINS["base-sepolia"]
+  .usdcAddress as Address;
 
 function parseUsdcStroopsClient(value: string): bigint | null {
   const cleaned = value.trim();
@@ -81,6 +81,20 @@ function parseUsdcStroopsClient(value: string): bigint | null {
   const stroops =
     BigInt(wholePart) * 10_000_000n + BigInt(fracPart.padEnd(7, "0"));
   return stroops > 0n ? stroops : null;
+}
+
+function parseEvmUsdcUnits(value: string): bigint | null {
+  const cleaned = value.trim();
+  if (!/^\d+(?:\.\d{1,6})?$/.test(cleaned)) return null;
+  const [wholePart, fracPart = ""] = cleaned.split(".");
+  const units = BigInt(wholePart) * 1_000_000n + BigInt(fracPart.padEnd(6, "0"));
+  return units > 0n ? units : null;
+}
+
+function randomBytes32Hex(): Hex {
+  const bytes = new Uint8Array(32);
+  globalThis.crypto.getRandomValues(bytes);
+  return `0x${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
 }
 
 function readStealthBundleMap(): Record<string, StealthKeyBundle> {
@@ -124,6 +138,73 @@ function getOrCreateStealthBundleForEvm(evmAddress: string): StealthKeyBundle {
   return bundle;
 }
 
+function readClaimedTxMap(): Record<string, string> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.localStorage.getItem(CLAIMED_STEALTH_TX_MAP_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveClaimedTx(announcementId: string, txHash: string) {
+  if (typeof window === "undefined") return;
+  const map = readClaimedTxMap();
+  map[announcementId] = txHash;
+  window.localStorage.setItem(CLAIMED_STEALTH_TX_MAP_KEY, JSON.stringify(map));
+}
+
+async function signEip3009StealthClaim(params: {
+  stealthPrivateKey: Hex;
+  stealthAddress: Address;
+  recipientAddress: Address;
+  valueUnits: bigint;
+}) {
+  const stealthAccount = privateKeyToAccount(params.stealthPrivateKey);
+  const validAfter = 0n;
+  const validBefore = BigInt(Math.floor(Date.now() / 1000) + 3600);
+  const nonce = randomBytes32Hex();
+
+  const signature = await stealthAccount.signTypedData({
+    domain: {
+      name: "USDC",
+      version: "2",
+      chainId: 84532,
+      verifyingContract: BASE_SEPOLIA_USDC_ADDRESS,
+    },
+    types: {
+      TransferWithAuthorization: [
+        { name: "from", type: "address" },
+        { name: "to", type: "address" },
+        { name: "value", type: "uint256" },
+        { name: "validAfter", type: "uint256" },
+        { name: "validBefore", type: "uint256" },
+        { name: "nonce", type: "bytes32" },
+      ],
+    },
+    primaryType: "TransferWithAuthorization",
+    message: {
+      from: params.stealthAddress,
+      to: params.recipientAddress,
+      value: params.valueUnits,
+      validAfter,
+      validBefore,
+      nonce,
+    },
+  });
+
+  const sig = parseSignature(signature);
+  return {
+    validAfter,
+    validBefore,
+    nonce,
+    v: Number(sig.v ?? sig.yParity + 27),
+    r: sig.r,
+    s: sig.s,
+  };
+}
+
 const MotionVStack = motion.create(VStack);
 
 export default function SendAndReceivePage() {
@@ -154,24 +235,32 @@ export default function SendAndReceivePage() {
   const [quoteLoading, setQuoteLoading] = useState(false);
   const [quoteError, setQuoteError] = useState<string | null>(null);
 
-  // Live 3-step cross-chain tracking
+  // Concise Receipt & Automatic Background Settlement state
   const [lastBridgeBurnHash, setLastBridgeBurnHash] = useState<string | null>(
     null
   );
-  const [lastBridgeRecipient, setLastBridgeRecipient] = useState<string | null>(
-    null
-  );
+  const [lastBridgeDisplayRecipient, setLastBridgeDisplayRecipient] = useState<
+    string | null
+  >(null);
+  const [lastBridgeOnChainRecipient, setLastBridgeOnChainRecipient] = useState<
+    string | null
+  >(null);
+  const [lastBridgeAmount, setLastBridgeAmount] = useState<string | null>(null);
+  const [lastBridgeStealthMode, setLastBridgeStealthMode] =
+    useState<boolean>(true);
   const [cctpAttestation, setCctpAttestation] =
     useState<CctpAttestationResult | null>(null);
   const [baseDelivery, setBaseDelivery] =
     useState<BaseSepoliaDeliveryStatus | null>(null);
-  const [completingWalletMint, setCompletingWalletMint] = useState(false);
-  const [manualMintTxHash, setManualMintTxHash] = useState<string | null>(null);
+  const [autoSettlingBase, setAutoSettlingBase] = useState(false);
+  const [autoSettledTxHash, setAutoSettledTxHash] = useState<string | null>(
+    null
+  );
+  const [settleNotice, setSettleNotice] = useState<string | null>(null);
+  const settledBurnHashRef = useRef<string | null>(null);
 
-  // Receive Privately state (scan by Base Sepolia 0x... address)
+  // Receive Privately state (scan by Base Sepolia 0x... address + Claim to Wallet via server relayer)
   const [inboxWalletAddress, setInboxWalletAddress] = useState("");
-  const [showInboxKeys, setShowInboxKeys] = useState(false);
-  const [copiedField, setCopiedField] = useState<string | null>(null);
   const [scanLoading, setScanLoading] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
   const [matchedPayments, setMatchedPayments] = useState<
@@ -180,11 +269,9 @@ export default function SendAndReceivePage() {
   const [totalAnnouncementsCount, setTotalAnnouncementsCount] = useState<
     number | null
   >(null);
-  const [recoveredKeys, setRecoveredKeys] = useState<
-    Record<
-      string,
-      { stealthPrivateKey: string; stealthAddress: string; revealed: boolean }
-    >
+  const [claimingId, setClaimingId] = useState<string | null>(null);
+  const [claimedTxHashes, setClaimedTxHashes] = useState<
+    Record<string, string>
   >({});
 
   const availableUsdcStroops = snapshot?.usdcBalanceStroops ?? 0n;
@@ -199,7 +286,6 @@ export default function SendAndReceivePage() {
   const isInboxAddressInvalid =
     trimmedInboxAddress.length > 0 && !isInboxAddressValid;
 
-  // Resolve client-side bundle for Receive Privately tab when a valid 0x... address is entered
   const activeInboxBundle = useMemo<StealthKeyBundle | null>(() => {
     if (!isInboxAddressValid) return null;
     const existing = readStealthBundleMap()[trimmedInboxAddress.toLowerCase()];
@@ -232,7 +318,7 @@ export default function SendAndReceivePage() {
         data?: { announcements?: StealthAnnouncementRecord[] };
       };
       if (!res.ok || !json.success || !json.data) {
-        throw new Error("Unable to scan incoming private payments.");
+        throw new Error("Unable to scan incoming stealth payments.");
       }
       const list = json.data.announcements ?? [];
       setTotalAnnouncementsCount(list.length);
@@ -255,16 +341,24 @@ export default function SendAndReceivePage() {
     }
   }, []);
 
-  // Auto-populate tracking from persisted cross-chain receipt
+  // Hydrate latest send receipt & saved stealth claim receipts on load
   useEffect(() => {
-    if (!latestCrossChainTx) return;
     let active = true;
     void Promise.resolve().then(() => {
       if (!active) return;
-      setLastBridgeBurnHash((prev) => prev || latestCrossChainTx.txHash);
-      setLastBridgeRecipient((prev) =>
-        prev || latestCrossChainTx.recipientEvmAddress || null
-      );
+      setClaimedTxHashes(readClaimedTxMap());
+      if (latestCrossChainTx) {
+        setLastBridgeBurnHash((prev) => prev || latestCrossChainTx.txHash);
+        setLastBridgeOnChainRecipient(
+          (prev) => prev || latestCrossChainTx.recipientEvmAddress || null
+        );
+        setLastBridgeDisplayRecipient(
+          (prev) => prev || latestCrossChainTx.recipientEvmAddress || null
+        );
+        setLastBridgeAmount(
+          (prev) => prev || latestCrossChainTx.amountUsdc || null
+        );
+      }
     });
     return () => {
       active = false;
@@ -280,11 +374,11 @@ export default function SendAndReceivePage() {
     return () => clearTimeout(timer);
   }, [isInboxAddressValid, trimmedInboxAddress, scanStealthForWallet]);
 
-  // Poll Circle Iris V2 (domain 27) & Base Sepolia delivery once Stellar burn confirms
+  // Automatically verify attestation + settle Base Sepolia behind the scenes once Stellar burn confirms
   useEffect(() => {
     if (!lastBridgeBurnHash) return;
     let active = true;
-    const recipient = lastBridgeRecipient;
+    const onChainRecipient = lastBridgeOnChainRecipient;
 
     const pollStatus = async () => {
       try {
@@ -300,16 +394,83 @@ export default function SendAndReceivePage() {
         };
         if (active && irisRes.ok && irisJson.success && irisJson.data) {
           setCctpAttestation(irisJson.data);
+
+          if (
+            irisJson.data.status === "complete" &&
+            irisJson.data.message &&
+            irisJson.data.attestation &&
+            irisJson.data.attestation !== "PENDING" &&
+            settledBurnHashRef.current !== lastBridgeBurnHash &&
+            !baseDelivery?.delivered
+          ) {
+            settledBurnHashRef.current = lastBridgeBurnHash;
+            setAutoSettlingBase(true);
+            setSettleNotice(null);
+            void fetch("/api/veloce/settle-base", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({
+                message: irisJson.data.message,
+                attestation: irisJson.data.attestation,
+                recipient: onChainRecipient,
+              }),
+            })
+              .then(async (settleRes) => {
+                const settleJson = (await settleRes.json()) as {
+                  ok?: boolean;
+                  txHash?: string;
+                  alreadySettled?: boolean;
+                  reason?: string;
+                };
+                if (!active) return;
+                if (settleJson.ok && settleJson.txHash) {
+                  setAutoSettledTxHash(settleJson.txHash);
+                  const sentFmt = Number(
+                    lastBridgeAmount || routerAmount || "1"
+                  ).toFixed(2);
+                  setBanner({
+                    tone: "success",
+                    title: `Sent $${sentFmt} USDC to Base Sepolia!`,
+                    detail: "Cross-chain transfer confirmed on Base Sepolia.",
+                  });
+                } else if (settleJson.ok && settleJson.alreadySettled) {
+                  const sentFmt = Number(
+                    lastBridgeAmount || routerAmount || "1"
+                  ).toFixed(2);
+                  setBanner({
+                    tone: "success",
+                    title: `Sent $${sentFmt} USDC to Base Sepolia!`,
+                    detail:
+                      settleJson.reason ||
+                      "Transfer confirmed on Base Sepolia.",
+                  });
+                } else {
+                  setSettleNotice(
+                    settleJson.reason ||
+                      "Base Sepolia auto-settlement relayer is unavailable; track progress on BaseScan."
+                  );
+                }
+              })
+              .catch(() => {
+                if (!active) return;
+                setSettleNotice(
+                  "Base Sepolia auto-settlement relayer is temporarily unavailable; track progress on BaseScan."
+                );
+              })
+              .finally(() => {
+                if (active) setAutoSettlingBase(false);
+              });
+          }
         }
       } catch {
         // Retry automatically on next poll tick.
       }
 
-      if (recipient && EVM_ADDRESS_REGEX.test(recipient)) {
+      if (onChainRecipient && EVM_ADDRESS_REGEX.test(onChainRecipient)) {
         try {
           const baseRes = await fetch(
             `/api/veloce/session?action=base-sepolia-delivery&recipient=${encodeURIComponent(
-              recipient
+              onChainRecipient
             )}`,
             { cache: "no-store" }
           );
@@ -340,9 +501,12 @@ export default function SendAndReceivePage() {
     };
   }, [
     lastBridgeBurnHash,
-    lastBridgeRecipient,
+    lastBridgeOnChainRecipient,
+    lastBridgeAmount,
+    routerAmount,
     cctpAttestation?.status,
     baseDelivery?.delivered,
+    setBanner,
   ]);
 
   // Fetch live USDC service fee quote when FeeForwarder mode is enabled
@@ -484,58 +648,6 @@ export default function SendAndReceivePage() {
     };
   }, [validQuoteAmount, useFeeForwarder, displayedQuote]);
 
-  function handleCopyValue(fieldKey: string, value: string) {
-    if (!value || typeof navigator === "undefined" || !navigator.clipboard) {
-      return;
-    }
-    void navigator.clipboard.writeText(value).then(() => {
-      setCopiedField(fieldKey);
-      setBanner({
-        tone: "success",
-        title: "Copied to Clipboard",
-        detail: "Ready to paste.",
-      });
-      setTimeout(() => {
-        setCopiedField((curr) => (curr === fieldKey ? null : curr));
-      }, 1500);
-    });
-  }
-
-  async function handleConnectBrowserEvmAddress() {
-    const ethereum = (
-      window as unknown as {
-        ethereum?: {
-          request: (args: { method: string; params?: unknown[] }) => Promise<unknown>;
-        };
-      }
-    ).ethereum;
-
-    if (!ethereum) {
-      setBanner({
-        tone: "info",
-        title: "No Browser Wallet Detected",
-        detail:
-          "Paste your Base Sepolia 0x... wallet address manually to scan for incoming private transfers.",
-      });
-      return;
-    }
-
-    try {
-      const accounts = (await ethereum.request({
-        method: "eth_requestAccounts",
-      })) as string[];
-      if (accounts?.[0] && EVM_ADDRESS_REGEX.test(accounts[0])) {
-        setInboxWalletAddress(accounts[0]);
-      }
-    } catch {
-      setBanner({
-        tone: "error",
-        title: "Wallet Request Cancelled",
-        detail: "Paste your Base Sepolia 0x... address below to check your inbox.",
-      });
-    }
-  }
-
   async function handleInitiateOutboundBridge() {
     if (!isRecipientValid) return;
 
@@ -547,9 +659,12 @@ export default function SendAndReceivePage() {
 
     const effectiveRecipient = derived ? derived.stealthAddress : trimmedRecipient;
 
+    settledBurnHashRef.current = null;
     setCctpAttestation(null);
     setBaseDelivery(null);
-    setManualMintTxHash(null);
+    setAutoSettlingBase(false);
+    setAutoSettledTxHash(null);
+    setSettleNotice(null);
 
     const confirmedHash = await routerBridgeAction({
       amountUsdc: routerAmount,
@@ -567,8 +682,18 @@ export default function SendAndReceivePage() {
     });
 
     if (confirmedHash) {
+      const sentFmt = Number(routerAmount).toFixed(2);
       setLastBridgeBurnHash(confirmedHash);
-      setLastBridgeRecipient(effectiveRecipient);
+      setLastBridgeOnChainRecipient(effectiveRecipient);
+      setLastBridgeDisplayRecipient(trimmedRecipient);
+      setLastBridgeAmount(sentFmt);
+      setLastBridgeStealthMode(stealthEnabled);
+      setBanner({
+        tone: "success",
+        title: `Sent $${sentFmt} USDC to Base Sepolia!`,
+        detail: "Stellar transfer confirmed; Base Sepolia settlement updating now.",
+        txHash: confirmedHash,
+      });
       if (stealthEnabled) {
         setInboxWalletAddress(trimmedRecipient);
         setTimeout(() => {
@@ -578,94 +703,20 @@ export default function SendAndReceivePage() {
     }
   }
 
-  async function handleCompleteDeliveryInBrowserWallet() {
-    if (
-      !cctpAttestation?.message ||
-      !cctpAttestation?.attestation ||
-      cctpAttestation.attestation === "PENDING"
-    ) {
-      return;
-    }
-    const ethereum = (
-      window as unknown as {
-        ethereum?: {
-          request: (args: { method: string; params?: unknown[] }) => Promise<unknown>;
-        };
-      }
-    ).ethereum;
-
-    if (!ethereum) {
-      setBanner({
-        tone: "info",
-        title: "No Browser Wallet Detected",
-        detail:
-          "Circle attestation is ready. Open any Base Sepolia wallet or inspect BaseScan to finalize delivery.",
-      });
+  async function handleClaimStealthToWallet(match: MatchedStealthPayment) {
+    if (!activeInboxBundle || !isInboxAddressValid) {
+      setScanError("Enter your valid Base Sepolia 0x... wallet address first.");
       return;
     }
 
-    setCompletingWalletMint(true);
-    try {
-      const accounts = (await ethereum.request({
-        method: "eth_requestAccounts",
-      })) as string[];
-      if (!accounts?.[0]) {
-        throw new Error(
-          "Connect a Base Sepolia browser wallet to submit final mint delivery."
-        );
-      }
-      try {
-        await ethereum.request({
-          method: "wallet_switchEthereumChain",
-          params: [{ chainId: "0x14a34" }],
-        });
-      } catch {
-        // Proceed with active Base Sepolia chain or prompt user.
-      }
-      const data = encodeReceiveMessageCalldata(
-        cctpAttestation.message,
-        cctpAttestation.attestation
-      );
-      const txHash = (await ethereum.request({
-        method: "eth_sendTransaction",
-        params: [
-          {
-            from: accounts[0],
-            to: BASE_SEPOLIA_MESSAGE_TRANSMITTER_V2,
-            data,
-          },
-        ],
-      })) as string;
-      if (txHash) {
-        setManualMintTxHash(txHash);
-        setBanner({
-          tone: "success",
-          title: "Delivered to Base Sepolia",
-          detail: "Circle CCTP mint transaction submitted to Base Sepolia.",
-        });
-      }
-    } catch (err) {
-      setBanner({
-        tone: "error",
-        title: "Delivery Cancelled",
-        detail:
-          err instanceof Error
-            ? err.message
-            : "Could not submit Base Sepolia delivery transaction.",
-      });
-    } finally {
-      setCompletingWalletMint(false);
-    }
-  }
-
-  function handleClaimStealthPaymentLocally(match: MatchedStealthPayment) {
-    if (!activeInboxBundle) {
-      setScanError(
-        "No matching device key found for this wallet address in this browser."
-      );
+    const claimUnits = parseEvmUsdcUnits(match.announcement.amountUsdc);
+    if (!claimUnits) {
+      setScanError("Invalid USDC claim amount on this stealth announcement.");
       return;
     }
+
     setScanError(null);
+    setClaimingId(match.announcement.id);
     try {
       const recovered = deriveStealthPrivateKey({
         ephemeralPubKey: match.announcement.ephemeralPubKey,
@@ -673,32 +724,68 @@ export default function SendAndReceivePage() {
         viewPrivKey: activeInboxBundle.viewPrivKey,
         expectedStealthAddress: match.stealthAddress,
       });
-      setRecoveredKeys((prev) => ({
+
+      const signedClaim = await signEip3009StealthClaim({
+        stealthPrivateKey: recovered.stealthPrivateKey as Hex,
+        stealthAddress: match.stealthAddress as Address,
+        recipientAddress: trimmedInboxAddress as Address,
+        valueUnits: claimUnits,
+      });
+
+      const res = await fetch("/api/veloce/claim-stealth", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          from: match.stealthAddress,
+          to: trimmedInboxAddress,
+          value: claimUnits.toString(),
+          validAfter: signedClaim.validAfter.toString(),
+          validBefore: signedClaim.validBefore.toString(),
+          nonce: signedClaim.nonce,
+          v: signedClaim.v,
+          r: signedClaim.r,
+          s: signedClaim.s,
+          burnTxHash: match.announcement.burnTxHash,
+        }),
+      });
+
+      const json = (await res.json()) as {
+        ok?: boolean;
+        txHash?: string;
+        reason?: string;
+      };
+
+      if (!res.ok || !json.ok || !json.txHash) {
+        setScanError(
+          json.reason || "Could not sweep this stealth payment to your wallet yet."
+        );
+        return;
+      }
+
+      saveClaimedTx(match.announcement.id, json.txHash);
+      setClaimedTxHashes((prev) => ({
         ...prev,
-        [match.announcement.id]: { ...recovered, revealed: false },
+        [match.announcement.id]: json.txHash as string,
       }));
       setBanner({
         tone: "success",
-        title: "Private Payment Unlocked",
-        detail: `${Number(match.announcement.amountUsdc).toFixed(
-          2
-        )} USDC claim key unlocked locally on your device.`,
+        title: `Claimed $${Number(match.announcement.amountUsdc).toFixed(2)} USDC!`,
+        detail: `Delivered directly to ${shortAddress(trimmedInboxAddress, 6, 4)} on Base Sepolia.`,
       });
-    } catch {
+    } catch (err) {
       setScanError(
-        "Could not unlock this private address. Verify that your Privacy Key Backup matches."
+        err instanceof Error
+          ? err.message
+          : "Could not claim this private payment right now."
       );
+    } finally {
+      setClaimingId(null);
     }
   }
 
   const isSendingBridge = busyAction === "routerBridge";
-  const trackedRecipient = lastBridgeRecipient || trimmedRecipient || null;
-  const showProgressTracker = Boolean(isSendingBridge || lastBridgeBurnHash);
-
-  const step1Done = Boolean(lastBridgeBurnHash);
-  const step2Done = cctpAttestation?.status === "complete";
-  const settledBaseTxHash = manualMintTxHash || baseDelivery?.mintTxHash || null;
-  const step3Done = Boolean(settledBaseTxHash || baseDelivery?.delivered);
+  const settledBaseTxHash = autoSettledTxHash || baseDelivery?.mintTxHash || null;
+  const isBaseDelivered = Boolean(settledBaseTxHash || baseDelivery?.delivered);
 
   const hasBridgeErrorBanner =
     banner?.tone === "error" || banner?.title === "Bridge Outcome Unknown";
@@ -716,6 +803,12 @@ export default function SendAndReceivePage() {
     requiredTotalStroops !== null &&
     snapshot !== null &&
     requiredTotalStroops > availableUsdcStroops;
+
+  const receiptAmountLabel = Number(
+    lastBridgeAmount || routerAmount || "1"
+  ).toFixed(2);
+  const receiptRecipientLabel =
+    lastBridgeDisplayRecipient || lastBridgeOnChainRecipient || trimmedRecipient;
 
   return (
     <VeloceShell theme="light">
@@ -1116,8 +1209,8 @@ export default function SendAndReceivePage() {
                     />
                   )}
 
-                  {/* 3-Step Live Cross-Chain Tracker */}
-                  {showProgressTracker && (
+                  {/* Concise Consumer Transfer Receipt Card */}
+                  {lastBridgeBurnHash && (
                     <Card
                       padding={4}
                       variant="muted"
@@ -1131,161 +1224,125 @@ export default function SendAndReceivePage() {
                           gap={2}
                           width="100%"
                         >
-                          <Text
-                            size="xsm"
-                            weight="semibold"
-                            className="text-[#111113]"
-                          >
-                            {step3Done
-                              ? "Base Sepolia Delivery Confirmed"
-                              : step2Done
-                                ? "Circle Attestation Complete"
-                                : step1Done
-                                  ? "Verifying on Circle & Base Sepolia..."
-                                  : "Sending USDC from Stellar..."}
+                          <HStack align="center" gap={2}>
+                            <CheckCircle2
+                              className={`h-4 w-4 ${
+                                isBaseDelivered
+                                  ? "text-emerald-600"
+                                  : "text-[#5E5CE6]"
+                              }`}
+                            />
+                            <Text
+                              size="sm"
+                              weight="semibold"
+                              className="text-[#111113]"
+                            >
+                              Transfer Receipt
+                            </Text>
+                          </HStack>
+                          <Badge
+                            variant={isBaseDelivered ? "green" : "blue"}
+                            label={
+                              isBaseDelivered
+                                ? "Delivered"
+                                : autoSettlingBase || cctpAttestation?.status === "complete"
+                                  ? "Settling on Base Sepolia..."
+                                  : "Confirming (~15-20s)"
+                            }
+                          />
+                        </HStack>
+
+                        <Divider />
+
+                        <VStack gap={2} width="100%">
+                          <HStack align="center" justify="between" width="100%">
+                            <Text size="xsm" className="text-[#475569]">
+                              Amount
+                            </Text>
+                            <Text
+                              size="xsm"
+                              weight="semibold"
+                              className="tabular-nums text-[#111113]"
+                            >
+                              ${receiptAmountLabel} USDC
+                            </Text>
+                          </HStack>
+
+                          <HStack align="center" justify="between" width="100%">
+                            <Text size="xsm" className="text-[#475569]">
+                              Recipient
+                            </Text>
+                            <Text
+                              size="xsm"
+                              weight="medium"
+                              className="font-mono text-[#111113]"
+                            >
+                              {receiptRecipientLabel
+                                ? shortAddress(receiptRecipientLabel, 6, 4)
+                                : "Base Sepolia 0x..."}
+                            </Text>
+                          </HStack>
+
+                          <HStack align="center" justify="between" width="100%">
+                            <Text size="xsm" className="text-[#475569]">
+                              Delivery Mode
+                            </Text>
+                            <Text
+                              size="xsm"
+                              weight="medium"
+                              className="text-[#111113]"
+                            >
+                              {lastBridgeStealthMode
+                                ? "Private Stealth"
+                                : "Direct"}
+                            </Text>
+                          </HStack>
+                        </VStack>
+
+                        {settleNotice && !isBaseDelivered && (
+                          <Text size="xsm" className="text-[#475569]">
+                            {settleNotice}
                           </Text>
-                          <HStack align="center" gap={3} wrap="wrap">
-                            {lastBridgeBurnHash && (
+                        )}
+
+                        <HStack
+                          align="center"
+                          justify="between"
+                          wrap="wrap"
+                          gap={3}
+                          width="100%"
+                          className="border-t border-[#E9E9EE] pt-3"
+                        >
+                          <a
+                            href={stellarExpertTxUrl(lastBridgeBurnHash)}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 text-xs font-medium text-[#5E5CE6] no-underline hover:underline"
+                          >
+                            <Text as="span" type="inherit">
+                              Stellar Receipt ↗
+                            </Text>
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+
+                          {lastBridgeOnChainRecipient &&
+                            EVM_ADDRESS_REGEX.test(lastBridgeOnChainRecipient) && (
                               <a
-                                href={stellarExpertTxUrl(lastBridgeBurnHash)}
+                                href={
+                                  settledBaseTxHash
+                                    ? `https://sepolia.basescan.org/tx/${settledBaseTxHash}`
+                                    : `https://sepolia.basescan.org/address/${lastBridgeOnChainRecipient}#tokentxns`
+                                }
                                 target="_blank"
                                 rel="noreferrer"
-                                className="inline-flex items-center gap-1 text-xs font-medium text-[#5E5CE6] underline"
+                                className="inline-flex items-center gap-1 text-xs font-medium text-[#5E5CE6] no-underline hover:underline"
                               >
                                 <Text as="span" type="inherit">
-                                  Stellar Receipt
+                                  BaseScan ↗
                                 </Text>
                                 <ExternalLink className="h-3 w-3" />
                               </a>
                             )}
-                            {trackedRecipient &&
-                              EVM_ADDRESS_REGEX.test(trackedRecipient) && (
-                                <a
-                                  href={
-                                    settledBaseTxHash
-                                      ? `https://sepolia.basescan.org/tx/${settledBaseTxHash}`
-                                      : `https://sepolia.basescan.org/address/${trackedRecipient}#tokentxns`
-                                  }
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="inline-flex items-center gap-1 text-xs font-medium text-[#5E5CE6] underline"
-                                >
-                                  <Text as="span" type="inherit">
-                                    BaseScan ↗
-                                  </Text>
-                                  <ExternalLink className="h-3 w-3" />
-                                </a>
-                              )}
-                          </HStack>
-                        </HStack>
-
-                        <Grid
-                          columns={{ minWidth: 160, max: 3 }}
-                          width="100%"
-                          gap={2}
-                        >
-                          {[
-                            {
-                              label: "1. Confirmed on Stellar",
-                              done: step1Done,
-                              sub: step1Done
-                                ? shortAddress(lastBridgeBurnHash ?? "", 4, 4)
-                                : "Awaiting passkey",
-                            },
-                            {
-                              label: "2. Circle Attestation",
-                              done: step2Done,
-                              sub: step2Done
-                                ? "Signed by Iris V2"
-                                : step1Done
-                                  ? "Waiting (~15-20s)"
-                                  : "Pending step 1",
-                            },
-                            {
-                              label: trackedRecipient
-                                ? `3. Base Sepolia ${shortAddress(trackedRecipient, 4, 4)}`
-                                : "3. Delivered to Base Sepolia",
-                              done: step3Done,
-                              sub: step3Done
-                                ? "Minted on Base Sepolia"
-                                : step2Done
-                                  ? "Ready to settle"
-                                  : "Waiting for attestation",
-                            },
-                          ].map((step) => (
-                            <Card
-                              key={step.label}
-                              padding={3}
-                              variant="muted"
-                              className={
-                                step.done
-                                  ? "min-w-0 border-emerald-200 bg-white"
-                                  : "min-w-0 border-[#E9E9EE] bg-white/75"
-                              }
-                            >
-                              <VStack gap={1}>
-                                <HStack align="center" gap={1.5}>
-                                  <CheckCircle2
-                                    className={`h-3.5 w-3.5 shrink-0 ${
-                                      step.done
-                                        ? "text-emerald-600"
-                                        : "text-neutral-300"
-                                    }`}
-                                  />
-                                  <Text
-                                    size="xsm"
-                                    weight={step.done ? "semibold" : "normal"}
-                                    className="text-[#111113]"
-                                  >
-                                    {step.label}
-                                  </Text>
-                                </HStack>
-                                <Text size="2xs" className="text-[#475569]">
-                                  {step.sub}
-                                </Text>
-                              </VStack>
-                            </Card>
-                          ))}
-                        </Grid>
-
-                        {step2Done && !step3Done && (
-                          <HStack
-                            align="center"
-                            justify="between"
-                            wrap="wrap"
-                            gap={2}
-                            width="100%"
-                            className="rounded-xl border border-[#E9E9EE] bg-white p-3"
-                          >
-                            <Text size="xsm" className="min-w-0 flex-1 text-[#475569]">
-                              Circle signed the attestation. Click below to complete delivery in your Base Sepolia browser wallet, or inspect status in Activity.
-                            </Text>
-                            <Button
-                              variant="primary"
-                              size="sm"
-                              label={
-                                completingWalletMint
-                                  ? "Confirming..."
-                                  : "Complete in Browser Wallet"
-                              }
-                              isLoading={completingWalletMint}
-                              onClick={() =>
-                                void handleCompleteDeliveryInBrowserWallet()
-                              }
-                            />
-                          </HStack>
-                        )}
-
-                        <HStack align="center" justify="end" width="100%">
-                          <NextLink
-                            href="/activity"
-                            className="inline-flex items-center gap-1 text-xs font-medium text-[#5E5CE6] no-underline hover:underline"
-                          >
-                            <Text as="span" type="inherit">
-                              Inspect status on Activity
-                            </Text>
-                            <ArrowRight className="h-3 w-3" />
-                          </NextLink>
                         </HStack>
                       </VStack>
                     </Card>
@@ -1293,7 +1350,7 @@ export default function SendAndReceivePage() {
                 </VStack>
               ) : (
                 <VStack gap={5} width="100%">
-                  {/* Receive Privately - Scan Any Base Sepolia 0x... Wallet Address */}
+                  {/* Receive Privately - Zero Extension Required */}
                   <Card
                     padding={4}
                     variant="muted"
@@ -1306,10 +1363,10 @@ export default function SendAndReceivePage() {
                           weight="semibold"
                           className="text-[#111113]"
                         >
-                          Check Incoming Stealth Payments
+                          Receive Privately
                         </Text>
                         <Text size="xsm" className="leading-relaxed text-[#475569]">
-                          Enter your Base Sepolia 0x... wallet address to scan for private one-time payments derived for you and claim them in one tap.
+                          Enter your Base Sepolia 0x... wallet address to scan for incoming stealth payments and claim them straight to your wallet.
                         </Text>
                       </VStack>
 
@@ -1317,7 +1374,7 @@ export default function SendAndReceivePage() {
                         label="Your Wallet Address (Base Sepolia 0x...)"
                         value={inboxWalletAddress}
                         onChange={setInboxWalletAddress}
-                        placeholder="Enter any Base Sepolia 0x... wallet address"
+                        placeholder="Enter your Base Sepolia 0x... wallet address"
                         inputMode="text"
                         width="100%"
                       />
@@ -1328,32 +1385,18 @@ export default function SendAndReceivePage() {
                         </Text>
                       )}
 
-                      <Grid
-                        columns={{ minWidth: 150, max: 2 }}
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        label="Scan Stealth Payments"
+                        icon={<RefreshCw className="h-3.5 w-3.5" />}
+                        isLoading={scanLoading}
+                        isDisabled={!isInboxAddressValid}
+                        onClick={() =>
+                          void scanStealthForWallet(trimmedInboxAddress)
+                        }
                         width="100%"
-                        gap={2}
-                      >
-                        <Button
-                          variant="primary"
-                          size="sm"
-                          label="Scan Stealth Payments"
-                          icon={<RefreshCw className="h-3.5 w-3.5" />}
-                          isLoading={scanLoading}
-                          isDisabled={!isInboxAddressValid}
-                          onClick={() =>
-                            void scanStealthForWallet(trimmedInboxAddress)
-                          }
-                          width="100%"
-                        />
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          label="Use Connected Browser Wallet"
-                          icon={<Wallet className="h-3.5 w-3.5" />}
-                          onClick={() => void handleConnectBrowserEvmAddress()}
-                          width="100%"
-                        />
-                      </Grid>
+                      />
                     </VStack>
                   </Card>
 
@@ -1376,10 +1419,10 @@ export default function SendAndReceivePage() {
                         </Text>
                         <Text size="xsm" className="text-[#475569]">
                           {scanLoading
-                            ? "Scanning automatically for incoming stealth payments..."
+                            ? "Scanning for incoming stealth payments..."
                             : isInboxAddressValid &&
                                 totalAnnouncementsCount !== null
-                              ? `Scanned ${totalAnnouncementsCount} announcements for ${shortAddress(trimmedInboxAddress, 6, 4)}.`
+                              ? `Checked ${totalAnnouncementsCount} transfers for ${shortAddress(trimmedInboxAddress, 6, 4)}.`
                               : "Enter your Base Sepolia 0x... address above to scan."}
                         </Text>
                       </VStack>
@@ -1402,15 +1445,17 @@ export default function SendAndReceivePage() {
                             No incoming private payments found
                           </Text>
                           <Text size="xsm" className="text-[#475569]">
-                            Send USDC to this Base Sepolia address with Private Stealth Delivery enabled, and incoming transfers will appear here ready to claim.
+                            Transfers sent to this Base Sepolia address with Private Stealth Delivery enabled will appear here ready to claim.
                           </Text>
                         </VStack>
                       </Card>
                     ) : (
                       <VStack gap={3} width="100%">
                         {matchedPayments.map((match) => {
-                          const recovered =
-                            recoveredKeys[match.announcement.id];
+                          const claimTxHash =
+                            claimedTxHashes[match.announcement.id];
+                          const isClaimingThis =
+                            claimingId === match.announcement.id;
                           return (
                             <Card
                               key={match.announcement.id}
@@ -1429,140 +1474,71 @@ export default function SendAndReceivePage() {
                                     weight="semibold"
                                     className="tabular-nums text-[#111113]"
                                   >
-                                    {Number(match.announcement.amountUsdc).toFixed(2)}{" "}
+                                    ${Number(match.announcement.amountUsdc).toFixed(2)}{" "}
                                     USDC
                                   </Text>
                                   <Badge
-                                    variant="green"
-                                    label="Ready to Claim"
+                                    variant={claimTxHash ? "green" : "blue"}
+                                    label={
+                                      claimTxHash ? "Claimed" : "Ready to Claim"
+                                    }
                                     icon={<CheckCircle2 className="h-3 w-3" />}
                                   />
                                 </HStack>
 
-                                <HStack align="center" justify="between" gap={2}>
+                                <HStack
+                                  align="center"
+                                  justify="between"
+                                  wrap="wrap"
+                                  gap={2}
+                                >
                                   <VStack gap={0.5} className="min-w-0 flex-1">
                                     <Text size="xsm" className="text-[#475569]">
-                                      One-Time Stealth Address
+                                      Stealth Destination
                                     </Text>
                                     <Text
                                       size="xsm"
-                                      className="break-all font-mono text-[#111113]"
+                                      className="font-mono text-[#111113]"
                                     >
-                                      {match.stealthAddress}
+                                      {shortAddress(match.stealthAddress, 6, 4)}
                                     </Text>
                                   </VStack>
                                   <a
-                                    href={`https://sepolia.basescan.org/address/${match.stealthAddress}`}
+                                    href={
+                                      claimTxHash
+                                        ? `https://sepolia.basescan.org/tx/${claimTxHash}`
+                                        : `https://sepolia.basescan.org/address/${match.stealthAddress}`
+                                    }
                                     target="_blank"
                                     rel="noreferrer"
                                     className="inline-flex items-center gap-1 text-xs font-medium text-[#5E5CE6] no-underline hover:underline"
                                   >
                                     <Text as="span" type="inherit">
-                                      BaseScan
+                                      BaseScan ↗
                                     </Text>
                                     <ExternalLink className="h-3 w-3" />
                                   </a>
                                 </HStack>
 
-                                {!recovered ? (
+                                {!claimTxHash && (
                                   <Button
                                     variant="primary"
                                     size="sm"
-                                    label="Claim to My Wallet"
+                                    label={
+                                      isClaimingThis
+                                        ? "Claiming to Wallet..."
+                                        : "Claim to Wallet"
+                                    }
                                     icon={<Wallet className="h-3.5 w-3.5" />}
-                                    isDisabled={!activeInboxBundle}
+                                    isLoading={isClaimingThis}
+                                    isDisabled={
+                                      !activeInboxBundle || claimingId !== null
+                                    }
                                     onClick={() =>
-                                      handleClaimStealthPaymentLocally(match)
+                                      void handleClaimStealthToWallet(match)
                                     }
                                     width="100%"
                                   />
-                                ) : (
-                                  <VStack
-                                    gap={2}
-                                    className="rounded-xl border border-[#E9E9EE] bg-[#F8F9FA] p-3"
-                                  >
-                                    <HStack
-                                      align="center"
-                                      justify="between"
-                                      wrap="wrap"
-                                      gap={2}
-                                    >
-                                      <Text
-                                        size="xsm"
-                                        weight="semibold"
-                                        className="text-[#111113]"
-                                      >
-                                        Claim Key Unlocked Locally
-                                      </Text>
-                                      <HStack align="center" gap={1}>
-                                        <Button
-                                          variant="secondary"
-                                          size="sm"
-                                          label={
-                                            recovered.revealed
-                                              ? "Hide"
-                                              : "Reveal"
-                                          }
-                                          icon={
-                                            recovered.revealed ? (
-                                              <EyeOff className="h-3.5 w-3.5" />
-                                            ) : (
-                                              <Eye className="h-3.5 w-3.5" />
-                                            )
-                                          }
-                                          onClick={() =>
-                                            setRecoveredKeys((prev) => ({
-                                              ...prev,
-                                              [match.announcement.id]: {
-                                                ...prev[match.announcement.id],
-                                                revealed:
-                                                  !prev[match.announcement.id]
-                                                    .revealed,
-                                              },
-                                            }))
-                                          }
-                                        />
-                                        <Button
-                                          variant="secondary"
-                                          size="sm"
-                                          label={
-                                            copiedField ===
-                                            `pk-${match.announcement.id}`
-                                              ? "Copied"
-                                              : "Copy Key"
-                                          }
-                                          icon={
-                                            copiedField ===
-                                            `pk-${match.announcement.id}` ? (
-                                              <Check className="h-3.5 w-3.5 text-emerald-700" />
-                                            ) : (
-                                              <Copy className="h-3.5 w-3.5" />
-                                            )
-                                          }
-                                          onClick={() =>
-                                            handleCopyValue(
-                                              `pk-${match.announcement.id}`,
-                                              recovered.stealthPrivateKey
-                                            )
-                                          }
-                                        />
-                                      </HStack>
-                                    </HStack>
-                                    <Text
-                                      size="xsm"
-                                      className="break-all font-mono text-[#111113]"
-                                    >
-                                      {recovered.revealed
-                                        ? recovered.stealthPrivateKey
-                                        : "•••••••••••••••••••••••••••••••• (unlocked on-device)"}
-                                    </Text>
-                                    <Text
-                                      size="xsm"
-                                      className="leading-relaxed text-[#475569]"
-                                    >
-                                      Import this one-time private key into any Base Sepolia wallet (Import Account -&gt; Private Key) to sweep your funds.
-                                    </Text>
-                                  </VStack>
                                 )}
                               </VStack>
                             </Card>
@@ -1571,107 +1547,6 @@ export default function SendAndReceivePage() {
                       </VStack>
                     )}
                   </VStack>
-
-                  {/* Subtle Collapsed Privacy Key Backup Accordion */}
-                  {activeInboxBundle && (
-                    <VStack
-                      width="100%"
-                      className="overflow-hidden rounded-xl border border-[#E9E9EE] bg-[#F8F9FA]"
-                    >
-                      <button
-                        type="button"
-                        suppressHydrationWarning
-                        aria-expanded={showInboxKeys}
-                        onClick={() => setShowInboxKeys((prev) => !prev)}
-                        className="flex w-full items-center justify-between px-4 py-3 text-left transition hover:bg-white/70"
-                      >
-                        <HStack align="center" gap={2}>
-                          <KeyRound className="h-4 w-4 text-[#5E5CE6]" />
-                          <Text size="sm" weight="medium" className="text-[#111113]">
-                            Privacy Key Backup
-                          </Text>
-                          <Badge variant="neutral" label="Saved On-Device" />
-                        </HStack>
-                        <ChevronDown
-                          className={`h-4 w-4 text-[#475569] transition-transform ${
-                            showInboxKeys ? "rotate-180" : ""
-                          }`}
-                        />
-                      </button>
-
-                      {showInboxKeys && (
-                        <VStack
-                          gap={3}
-                          padding={4}
-                          className="border-t border-[#E9E9EE] bg-white"
-                        >
-                          <Text size="xsm" className="text-[#475569]">
-                            These keys stay strictly in your browser for {shortAddress(trimmedInboxAddress, 6, 4)} to scan incoming stealth transfers and unlock one-time funds.
-                          </Text>
-
-                          <HStack align="end" gap={2} width="100%">
-                            <VStack className="min-w-0 flex-1">
-                              <TextInput
-                                label="View Private Key (Local Only)"
-                                value={activeInboxBundle.viewPrivKey}
-                                onChange={() => {}}
-                                inputMode="text"
-                                width="100%"
-                              />
-                            </VStack>
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              label=""
-                              icon={
-                                copiedField === "view-priv" ? (
-                                  <Check className="h-3.5 w-3.5 text-emerald-700" />
-                                ) : (
-                                  <Copy className="h-3.5 w-3.5" />
-                                )
-                              }
-                              onClick={() =>
-                                handleCopyValue(
-                                  "view-priv",
-                                  activeInboxBundle.viewPrivKey
-                                )
-                              }
-                            />
-                          </HStack>
-
-                          <HStack align="end" gap={2} width="100%">
-                            <VStack className="min-w-0 flex-1">
-                              <TextInput
-                                label="Spend Private Key (Local Only)"
-                                value={activeInboxBundle.spendPrivKey}
-                                onChange={() => {}}
-                                inputMode="text"
-                                width="100%"
-                              />
-                            </VStack>
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              label=""
-                              icon={
-                                copiedField === "spend-priv" ? (
-                                  <Check className="h-3.5 w-3.5 text-emerald-700" />
-                                ) : (
-                                  <Copy className="h-3.5 w-3.5" />
-                                )
-                              }
-                              onClick={() =>
-                                handleCopyValue(
-                                  "spend-priv",
-                                  activeInboxBundle.spendPrivKey
-                                )
-                              }
-                            />
-                          </HStack>
-                        </VStack>
-                      )}
-                    </VStack>
-                  )}
                 </VStack>
               )}
             </MotionVStack>

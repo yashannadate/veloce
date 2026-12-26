@@ -2,7 +2,6 @@
 
 import React, { useState } from "react";
 import NextLink from "next/link";
-import { AnimatePresence, motion } from "framer-motion";
 import { Badge } from "@astryxdesign/core/Badge";
 import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
@@ -11,7 +10,6 @@ import { Divider } from "@astryxdesign/core/Divider";
 import { Grid } from "@astryxdesign/core/Grid";
 import { Heading } from "@astryxdesign/core/Heading";
 import { HStack } from "@astryxdesign/core/HStack";
-import { Link as AstryxLink } from "@astryxdesign/core/Link";
 import { Section } from "@astryxdesign/core/Section";
 import {
   SegmentedControl,
@@ -21,16 +19,13 @@ import { Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { VStack } from "@astryxdesign/core/VStack";
 import {
-  Activity,
   ArrowDownToLine,
   ArrowRight,
   ArrowUpFromLine,
   ArrowUpRight,
-  ChevronDown,
   Fingerprint,
   KeyRound,
   Landmark,
-  Layers,
   ScanFace,
   Send,
   ShieldCheck,
@@ -38,12 +33,7 @@ import {
 } from "lucide-react";
 import { VeloceShell } from "@/components/VeloceShell";
 import { useVeloce } from "@/components/VeloceProvider";
-import {
-  formatStroopsToUsdc,
-  stellarExpertTxUrl,
-} from "@/lib/orchestrator";
-
-const MotionVStack = motion.create(VStack);
+import { formatStroopsToUsdc } from "@/lib/orchestrator";
 
 function parsePositiveUsdcToStroops(raw: string): bigint | null {
   const cleaned = raw.trim();
@@ -60,15 +50,12 @@ export default function WalletPage() {
     smartAccountId,
     isOwnerConnected,
     snapshot,
-    liveEvents,
     busyAction,
-    inspectAccount,
     createWalletAction,
     reconnectWalletAction,
     ownerDepositAction,
     ownerWithdrawAction,
     ownerTransferAction,
-    renewVaultStorageAction,
     refreshSnapshot,
     recordActivityEvent,
     setBanner,
@@ -79,9 +66,6 @@ export default function WalletPage() {
   const [sendModalOpen, setSendModalOpen] = useState(false);
   const [sendRecipient, setSendRecipient] = useState("");
   const [sendAmount, setSendAmount] = useState("1");
-  const [accountLookup, setAccountLookup] = useState("");
-  const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [showAllActivity, setShowAllActivity] = useState(false);
   const [isFunding, setIsFunding] = useState(false);
 
   async function getTestnetUsdc() {
@@ -609,247 +593,6 @@ export default function WalletPage() {
               </Card>
             </Grid>
           )}
-
-          {/* Band 2: Collapsed-by-Default Developer Tools + Recent Wallet Activity */}
-          <VStack gap={6} width="100%">
-            <VStack
-              width="100%"
-              className="overflow-hidden rounded-2xl border border-[#E9E9EE] bg-[#FAFAFC]"
-            >
-              <button
-                type="button"
-                suppressHydrationWarning
-                aria-expanded={advancedOpen}
-                onClick={() => setAdvancedOpen((prev) => !prev)}
-                className="flex w-full items-center justify-between px-5 py-4 text-left transition hover:bg-[#F4F3F8]/70"
-              >
-                <HStack align="center" gap={3}>
-                  <Layers className="h-4 w-4 text-[#5E5CE6]" />
-                  <Text size="sm" weight="semibold" className="text-[#111113]">
-                    Advanced Account &amp; Storage Tools
-                  </Text>
-                </HStack>
-                <ChevronDown
-                  className={`h-4 w-4 text-[#7C7C84] transition-transform duration-200 ${
-                    advancedOpen ? "rotate-180" : ""
-                  }`}
-                />
-              </button>
-
-              <AnimatePresence initial={false}>
-                {advancedOpen && (
-                  <MotionVStack
-                    initial={{ opacity: 0, height: 0 }}
-                    animate={{ opacity: 1, height: "auto" }}
-                    exit={{ opacity: 0, height: 0 }}
-                    transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-                    width="100%"
-                    className="overflow-hidden border-t border-[#E9E9EE] bg-white"
-                  >
-                    <VStack gap={5} padding={5} width="100%">
-                      {/* Switch Read-Only Account Preview */}
-                      <HStack
-                        align="center"
-                        justify="between"
-                        gap={4}
-                        width="100%"
-                        className="flex-col items-stretch sm:flex-row sm:items-center"
-                      >
-                        <VStack gap={0.5} className="shrink-0">
-                          <Text size="sm" weight="semibold" className="text-[#111113]">
-                            Inspect Any Public Smart Account
-                          </Text>
-                          <Text size="sm" className="text-[#475569]">
-                            Inspect any deployed Stellar smart account without connecting keys
-                          </Text>
-                        </VStack>
-
-                        <HStack
-                          align="center"
-                          gap={2}
-                          className="w-full sm:w-auto sm:min-w-[360px]"
-                        >
-                          <VStack className="min-w-0 flex-1">
-                            <TextInput
-                              label="Smart Account Preview"
-                              isLabelHidden
-                              value={accountLookup}
-                              onChange={(val) => setAccountLookup(val)}
-                              placeholder="Paste another smart account address to view"
-                              width="100%"
-                            />
-                          </VStack>
-                          <Button
-                            variant="primary"
-                            size="sm"
-                            label="Load"
-                            isLoading={busyAction === "refresh"}
-                            isDisabled={
-                              busyAction !== null && busyAction !== "refresh"
-                            }
-                            onClick={() => void inspectAccount(accountLookup)}
-                          />
-                        </HStack>
-                      </HStack>
-
-                      <Divider />
-
-                      {/* Vault Storage Renewal */}
-                      <HStack
-                        align="center"
-                        justify="between"
-                        wrap="wrap"
-                        gap={3}
-                        width="100%"
-                      >
-                        <VStack gap={0.5} maxWidth={460}>
-                          <Text size="sm" weight="semibold" className="text-[#111113]">
-                            Vault Storage Renewal
-                          </Text>
-                          <Text size="sm" className="text-[#475569]">
-                            Extend persistent vault balance storage duration cleanly before network expiration.
-                          </Text>
-                        </VStack>
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          label="Renew Storage"
-                          icon={<Layers className="h-3.5 w-3.5 text-[#060615]" />}
-                          isLoading={busyAction === "bumpTtl"}
-                          isDisabled={
-                            busyAction !== null && busyAction !== "bumpTtl"
-                          }
-                          onClick={() => void renewVaultStorageAction()}
-                        />
-                      </HStack>
-                    </VStack>
-                  </MotionVStack>
-                )}
-              </AnimatePresence>
-            </VStack>
-
-            {/* Recent Wallet Activity */}
-            <VStack id="activity" width="100%" className="scroll-mt-24">
-              <Card padding={0} elevation="none">
-                <VStack gap={0} className="overflow-hidden rounded-2xl bg-[#FFFFFF]">
-                  <HStack
-                    align="center"
-                    justify="between"
-                    wrap="wrap"
-                    gap={3}
-                    paddingInline={5}
-                    paddingBlock={3}
-                    className="border-b border-[#E9E9EE] bg-[#F7F7FA]"
-                  >
-                    <HStack align="center" gap={2}>
-                      <Activity className="h-4 w-4 text-[#5E5CE6]" />
-                      <Text size="sm" weight="semibold" className="text-[#111113]">
-                        Recent Wallet Activity
-                      </Text>
-                      <Badge variant="neutral" label={`${liveEvents.length}`} />
-                    </HStack>
-                    <HStack align="center" gap={3}>
-                      {liveEvents.length > 5 && (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          label={showAllActivity ? "Show recent 5" : "Show all"}
-                          onClick={() => setShowAllActivity((prev) => !prev)}
-                        />
-                      )}
-                      <Text size="2xs" className="text-[#475569]">
-                        Live browser session receipts
-                      </Text>
-                    </HStack>
-                  </HStack>
-
-                  {liveEvents.length === 0 ? (
-                    <VStack padding={8} gap={3} align="center">
-                      <VStack
-                        align="center"
-                        justify="center"
-                        className="h-11 w-11 rounded-2xl bg-[#F3F0FF] text-[#5E5CE6]"
-                      >
-                        <Activity className="h-5 w-5" />
-                      </VStack>
-                      <VStack gap={1} align="center">
-                        <Text size="sm" weight="semibold" className="text-[#111113]">
-                          No live receipts in this session yet
-                        </Text>
-                        <Text
-                          size="sm"
-                          justify="center"
-                          className="max-w-lg text-[#475569]"
-                        >
-                          Create or sign in to a passkey wallet, verify a transfer route, or trigger a vault action to log real-time receipts here.
-                        </Text>
-                      </VStack>
-                    </VStack>
-                  ) : (
-                    <VStack gap={0}>
-                      {(showAllActivity
-                        ? liveEvents
-                        : liveEvents.slice(0, 5)
-                      ).map((evt, idx) => (
-                        <React.Fragment key={evt.id}>
-                          {idx > 0 && <Divider />}
-                          <HStack
-                            align="center"
-                            justify="between"
-                            wrap="wrap"
-                            gap={3}
-                            padding={4}
-                          >
-                            <VStack gap={1} maxWidth={680}>
-                              <HStack align="center" gap={2} wrap="wrap">
-                                <Text size="xsm" weight="semibold">
-                                  {evt.title}
-                                </Text>
-                                <Badge
-                                  variant={
-                                    evt.status === "success"
-                                      ? "success"
-                                      : evt.status === "blocked"
-                                        ? "error"
-                                        : "neutral"
-                                  }
-                                  label={
-                                    evt.status === "blocked"
-                                      ? "Blocked by Policy"
-                                      : evt.status === "success"
-                                        ? "Confirmed"
-                                        : "Info"
-                                  }
-                                />
-                              </HStack>
-                              <Text size="xsm" color="secondary" as="p">
-                                {evt.detail}
-                              </Text>
-                            </VStack>
-
-                            <HStack align="center" gap={3}>
-                              <Text size="2xs" color="secondary">
-                                {new Date(evt.timestamp).toLocaleTimeString()}
-                              </Text>
-                              {evt.txHash && (
-                                <AstryxLink
-                                  href={stellarExpertTxUrl(evt.txHash)}
-                                  isExternalLink
-                                  weight="medium"
-                                >
-                                  View Receipt
-                                </AstryxLink>
-                              )}
-                            </HStack>
-                          </HStack>
-                        </React.Fragment>
-                      ))}
-                    </VStack>
-                  )}
-                </VStack>
-              </Card>
-            </VStack>
-          </VStack>
         </VStack>
       </Section>
 
