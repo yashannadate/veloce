@@ -32,8 +32,10 @@ import {
   createWallet,
   getVeloceEnvConfig,
   listAllSmartAccountRules,
+  resolveUsdcPolicyRuleId,
   revokeExecutorRule,
   setupExecutorDualRules,
+  submitUsdcPolicyRule,
 } from "@/sdk/smartAccount";
 import {
   DEFAULT_TESTNET_ROUTER_ADMIN,
@@ -65,6 +67,7 @@ const READ_ONLY_SOURCE_G =
   "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
 const SESSION_SIGNER_STORAGE_KEY = "veloce:browser-session-signer:v1";
 const LAST_WALLET_STORAGE_KEY = "veloce:last-smart-account:v1";
+const PASSKEY_SESSION_STORAGE_KEY = "veloce:passkey-session:v1";
 const ATTACK_FEE_SOURCE_STORAGE_KEY = "veloce:attack-ephemeral-g:v1";
 const ATTACK_TX_RESOURCE_FEE = "10000000";
 
@@ -135,7 +138,7 @@ export const VERIFIED_TESTNET_PROOFS: VerifiedTestnetProof[] = [
   },
   {
     step: 7,
-    label: "Owner Passkey Revocation — Rule #1 (USDC + RecipientCapPolicy)",
+    label: "Owner Passkey Revocation - Rule #1 (USDC + RecipientCapPolicy)",
     txHash: "8f20808ffa2897ef1f0fa84ab0f650479442f0ba69157518b2fc5baabf16895d",
     status: "SUCCESS",
     ledger: 6370621,
@@ -144,7 +147,7 @@ export const VERIFIED_TESTNET_PROOFS: VerifiedTestnetProof[] = [
   },
   {
     step: 8,
-    label: "Owner Passkey Revocation — Rule #2 (DemoVault Execution)",
+    label: "Owner Passkey Revocation - Rule #2 (DemoVault Execution)",
     txHash: "1d1ac6475db1875990dacfcfbf70f2dfacc98cf2943b244eb023f15b7280345e",
     status: "SUCCESS",
     ledger: 6370623,
@@ -285,39 +288,82 @@ export function rotateBrowserSessionSigner(): BrowserSessionSignerState {
   return next;
 }
 
+export interface PersistedPasskeySession {
+  smartAccountId: string;
+  contractAddress: string;
+  credentialId?: string;
+  publicKey?: string;
+}
+
+function uint8ArrayToHex(bytes?: Uint8Array): string | undefined {
+  if (!bytes || bytes.length === 0) return undefined;
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 export function saveLastConnectedWalletMeta(meta: {
   smartAccountId: string;
   credentialId?: string;
+  publicKey?: string;
 }): void {
   if (typeof window === "undefined") return;
-  window.localStorage.setItem(LAST_WALLET_STORAGE_KEY, JSON.stringify(meta));
+  const session: PersistedPasskeySession = {
+    smartAccountId: meta.smartAccountId,
+    contractAddress: meta.smartAccountId,
+    credentialId: meta.credentialId,
+    publicKey: meta.publicKey,
+  };
+  window.localStorage.setItem(
+    PASSKEY_SESSION_STORAGE_KEY,
+    JSON.stringify(session)
+  );
+  window.localStorage.setItem(LAST_WALLET_STORAGE_KEY, JSON.stringify(session));
 }
 
 export function readLastConnectedWalletMeta():
-  | { smartAccountId: string; credentialId?: string }
+  | PersistedPasskeySession
   | undefined {
   if (typeof window === "undefined") return undefined;
-  const raw = window.localStorage.getItem(LAST_WALLET_STORAGE_KEY);
+  const raw =
+    window.localStorage.getItem(PASSKEY_SESSION_STORAGE_KEY) ||
+    window.localStorage.getItem(LAST_WALLET_STORAGE_KEY);
   if (!raw) return undefined;
   try {
     const parsed = JSON.parse(raw) as {
       smartAccountId?: unknown;
+      contractAddress?: unknown;
       credentialId?: unknown;
+      publicKey?: unknown;
     };
-    if (
-      typeof parsed.smartAccountId === "string" &&
-      StrKey.isValidContract(parsed.smartAccountId)
-    ) {
+    const contract =
+      typeof parsed.contractAddress === "string" &&
+      StrKey.isValidContract(parsed.contractAddress)
+        ? parsed.contractAddress
+        : typeof parsed.smartAccountId === "string" &&
+            StrKey.isValidContract(parsed.smartAccountId)
+          ? parsed.smartAccountId
+          : undefined;
+    if (contract) {
       return {
-        smartAccountId: parsed.smartAccountId,
+        smartAccountId: contract,
+        contractAddress: contract,
         credentialId:
-          typeof parsed.credentialId === "string" ? parsed.credentialId : undefined,
+          typeof parsed.credentialId === "string"
+            ? parsed.credentialId
+            : undefined,
+        publicKey:
+          typeof parsed.publicKey === "string" ? parsed.publicKey : undefined,
       };
     }
   } catch {
     return undefined;
   }
   return undefined;
+}
+
+export function clearLastConnectedWalletMeta(): void {
+  if (typeof window === "undefined") return;
+  window.localStorage.removeItem(PASSKEY_SESSION_STORAGE_KEY);
+  window.localStorage.removeItem(LAST_WALLET_STORAGE_KEY);
 }
 
 export async function recordPublicSessionEvent(payload: {
@@ -385,10 +431,12 @@ export async function createBrowserPasskeyWallet(params: {
     result.submitResult && result.submitResult.success
       ? result.submitResult.hash
       : undefined;
+  const publicKeyHex = uint8ArrayToHex(result.publicKey);
 
   saveLastConnectedWalletMeta({
     smartAccountId: result.contractId,
     credentialId: result.credentialId,
+    publicKey: publicKeyHex,
   });
 
   await recordPublicSessionEvent({
@@ -442,9 +490,18 @@ export async function reconnectBrowserPasskeyWallet(params?: {
     );
   }
 
+  const credRecord = connected.credentialId
+    ? (await kit.credentials.getForWallet().catch(() => [])).find(
+        (c) => c.credentialId === connected.credentialId
+      ) ?? null
+    : null;
+  const publicKeyHex =
+    uint8ArrayToHex(credRecord?.publicKey) ?? saved?.publicKey;
+
   saveLastConnectedWalletMeta({
     smartAccountId: connected.contractId,
     credentialId: connected.credentialId,
+    publicKey: publicKeyHex,
   });
 
   await recordPublicSessionEvent({
@@ -463,6 +520,54 @@ export async function reconnectBrowserPasskeyWallet(params?: {
     smartAccountId: connected.contractId,
     credentialId: connected.credentialId,
   };
+}
+
+export async function restoreBrowserPasskeyWallet(): Promise<{
+  kit: SmartAccountKit;
+  smartAccountId: string;
+  credentialId?: string;
+} | null> {
+  const saved = readLastConnectedWalletMeta();
+  if (!saved) return null;
+  const kit = createVeloceKit();
+  try {
+    const connected = await kit.connectWallet();
+    if (connected?.contractId) {
+      const credRecord = connected.credentialId
+        ? (await kit.credentials.getForWallet().catch(() => [])).find(
+            (c) => c.credentialId === connected.credentialId
+          ) ?? null
+        : null;
+      const publicKeyHex =
+        uint8ArrayToHex(credRecord?.publicKey) ?? saved.publicKey;
+      saveLastConnectedWalletMeta({
+        smartAccountId: connected.contractId,
+        credentialId: connected.credentialId,
+        publicKey: publicKeyHex,
+      });
+      return {
+        kit,
+        smartAccountId: connected.contractId,
+        credentialId: connected.credentialId,
+      };
+    }
+  } catch {
+    // Silent session restore is best-effort; caller falls back cleanly.
+  }
+  return null;
+}
+
+export async function disconnectBrowserPasskeyWallet(
+  kit?: SmartAccountKit | null
+): Promise<void> {
+  clearLastConnectedWalletMeta();
+  if (kit) {
+    try {
+      await kit.disconnect();
+    } catch {
+      // Ignore disconnect errors when wiping client session state.
+    }
+  }
 }
 
 async function simulateReadContractCall(
@@ -727,7 +832,7 @@ export async function fetchSmartAccountSnapshot(params: {
   }
 
   const policyBadgeStatus: SmartAccountSnapshot["policyBadgeStatus"] =
-    usdcRule && vaultRule && policyConfig.installed
+    usdcRule && policyConfig.installed
       ? "ACTIVE"
       : usdcRule || vaultRule
         ? "PARTIAL"
@@ -745,6 +850,68 @@ export async function fetchSmartAccountSnapshot(params: {
     policyConfig,
     policyBadgeStatus,
   };
+}
+
+export async function installSingleSpendingLimitRule(params: {
+  kit: SmartAccountKit;
+  smartAccountId: string;
+  sessionPublicKey: string;
+  maxCapUsdc: string;
+  ttlLedgers?: number;
+  onProgress?: (progress: {
+    step: number;
+    totalSteps: number;
+    phase: "awaiting_passkey" | "confirming_on_chain";
+  }) => void;
+}): Promise<{
+  usdcRuleId: number;
+  expiryLedger: number;
+  usdcRuleTxHash: string;
+}> {
+  const maxCapStroops = usdcAmountToStroops(params.maxCapUsdc);
+  const ttlLedgers = params.ttlLedgers ?? DEFAULT_RULE_TTL_LEDGERS;
+  const latestLedger = await params.kit.rpc.getLatestLedger();
+  const expiryLedger = latestLedger.sequence + ttlLedgers;
+
+  params.onProgress?.({
+    step: 1,
+    totalSteps: 1,
+    phase: "awaiting_passkey",
+  });
+  const { usdcRuleTxHash } = await submitUsdcPolicyRule(params.kit, {
+    sessionPublicKey: params.sessionPublicKey,
+    sessionSignerType: "ed25519",
+    maxCapStroops,
+    expiryLedger,
+  });
+  params.onProgress?.({
+    step: 1,
+    totalSteps: 1,
+    phase: "confirming_on_chain",
+  });
+  const usdcRuleId = await resolveUsdcPolicyRuleId(params.kit, {
+    txHash: usdcRuleTxHash,
+    sessionPublicKey: params.sessionPublicKey,
+    expiryLedger,
+  });
+
+  await recordPublicSessionEvent({
+    smartAccountId: params.smartAccountId,
+    sessionPublicKey: params.sessionPublicKey,
+    usdcRuleId,
+    maxCapStroops: maxCapStroops.toString(),
+    expiryLedger,
+    policyStatus: "active",
+    event: {
+      kind: "dual_rules_installed",
+      title: `Daily Spending Limit Enabled ($${params.maxCapUsdc} USDC)`,
+      detail: `Spending limit set up to $${params.maxCapUsdc} USDC until ledger ${expiryLedger}.`,
+      txHash: usdcRuleTxHash,
+      status: "success",
+    },
+  });
+
+  return { usdcRuleId, expiryLedger, usdcRuleTxHash };
 }
 
 export async function installSessionDualRules(params: {
@@ -1039,7 +1206,7 @@ export async function executeSessionAtomicDeposit(params: {
   const env = getVeloceEnvConfig();
   if (!params.sessionSecret || !StrKey.isValidEd25519SecretSeed(params.sessionSecret)) {
     throw new Error(
-      "Session key changed or policy not active—click Re-Authorize Policy on /policy."
+      "Spending limit signer changed or limit is paused - enable your spending limit on /policy."
     );
   }
   const sessionPub = Keypair.fromSecret(params.sessionSecret).publicKey();
@@ -1058,7 +1225,7 @@ export async function executeSessionAtomicDeposit(params: {
       ))
   ) {
     throw new Error(
-      "Session key changed or policy not active—click Re-Authorize Policy on /policy."
+      "Spending limit signer changed or limit is paused - enable your spending limit on /policy."
     );
   }
 
@@ -1467,6 +1634,112 @@ export async function executeOwnerWithdraw(params: {
   });
 
   return { txHash: submitRes.hash, amountStroops };
+}
+
+export async function executeOwnerDeposit(params: {
+  kit: SmartAccountKit;
+  smartAccountId: string;
+  amountUsdc: string;
+}): Promise<{ txHash: string; amountStroops: bigint }> {
+  const env = getVeloceEnvConfig();
+  const amountStroops = usdcAmountToStroops(params.amountUsdc);
+
+  const op = new Contract(env.demoVaultId).call(
+    "deposit",
+    Address.fromString(params.smartAccountId).toScVal(),
+    nativeToScVal(amountStroops, { type: "i128" })
+  );
+  const assembled = await contract.AssembledTransaction.buildWithOp(op, {
+    contractId: env.demoVaultId,
+    networkPassphrase: env.networkPassphrase,
+    rpcUrl: env.rpcUrl,
+    server: params.kit.rpc,
+    timeoutInSeconds: 60,
+    method: "deposit",
+    parseResultXdr: (val) => val,
+  });
+
+  if (assembled.simulation && RpcApi.isSimulationError(assembled.simulation)) {
+    throw new Error(assembled.simulation.error);
+  }
+
+  const submitRes = await params.kit.signAndSubmit(assembled);
+  if (!submitRes.success) {
+    throw new Error(submitRes.error.message || `Owner deposit failed [${submitRes.error.code}]`);
+  }
+
+  await recordPublicSessionEvent({
+    smartAccountId: params.smartAccountId,
+    event: {
+      kind: "deposit_executed",
+      title: `Vault Deposit: ${params.amountUsdc} USDC -> DemoVault`,
+      detail: `Passkey-signed DemoVault::deposit from ${shortAddress(params.smartAccountId)}.`,
+      txHash: submitRes.hash,
+      status: "success",
+    },
+  });
+
+  return { txHash: submitRes.hash, amountStroops };
+}
+
+export async function executeOwnerUsdcTransfer(params: {
+  kit: SmartAccountKit;
+  smartAccountId: string;
+  recipientAddress: string;
+  amountUsdc: string;
+}): Promise<{ txHash: string; amountStroops: bigint; recipientAddress: string }> {
+  const env = getVeloceEnvConfig();
+  const amountStroops = usdcAmountToStroops(params.amountUsdc);
+  const recipient = params.recipientAddress.trim();
+
+  if (
+    !StrKey.isValidEd25519PublicKey(recipient) &&
+    !StrKey.isValidContract(recipient) &&
+    !StrKey.isValidMed25519PublicKey(recipient)
+  ) {
+    throw new Error("Enter a valid Stellar recipient address (G..., C..., or M...).");
+  }
+  if (recipient === params.smartAccountId) {
+    throw new Error("Recipient cannot be your own passkey wallet.");
+  }
+
+  const op = new Contract(env.usdcTokenId).call(
+    "transfer",
+    Address.fromString(params.smartAccountId).toScVal(),
+    Address.fromString(recipient).toScVal(),
+    nativeToScVal(amountStroops, { type: "i128" })
+  );
+  const assembled = await contract.AssembledTransaction.buildWithOp(op, {
+    contractId: env.usdcTokenId,
+    networkPassphrase: env.networkPassphrase,
+    rpcUrl: env.rpcUrl,
+    server: params.kit.rpc,
+    timeoutInSeconds: 60,
+    method: "transfer",
+    parseResultXdr: (val) => val,
+  });
+
+  if (assembled.simulation && RpcApi.isSimulationError(assembled.simulation)) {
+    throw new Error(assembled.simulation.error);
+  }
+
+  const submitRes = await params.kit.signAndSubmit(assembled);
+  if (!submitRes.success) {
+    throw new Error(submitRes.error.message || `USDC transfer failed [${submitRes.error.code}]`);
+  }
+
+  await recordPublicSessionEvent({
+    smartAccountId: params.smartAccountId,
+    event: {
+      kind: "deposit_executed",
+      title: `Sent ${params.amountUsdc} USDC`,
+      detail: `Passkey-signed USDC transfer to ${shortAddress(recipient)}.`,
+      txHash: submitRes.hash,
+      status: "success",
+    },
+  });
+
+  return { txHash: submitRes.hash, amountStroops, recipientAddress: recipient };
 }
 
 export async function executeOwnerBumpInstanceTtl(params: {

@@ -823,7 +823,7 @@ export function VeloceModal({
             }}
             className="inline-flex items-center gap-1 text-xs font-medium text-[#5E5CE6] transition hover:underline no-underline"
           >
-            Open Policy &amp; Sessions →
+            Open Spending Limits →
           </NextLink>
         </HStack>
       </VStack>

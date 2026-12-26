@@ -46,6 +46,13 @@ import {
   verifyNegativeAttackSubmission,
 } from "../src/lib/authorizationValidation.ts";
 import { isRelayPayloadWithinLimit, SlidingWindowRateLimiter } from "../src/lib/relayAdmission.ts";
+import {
+  STELLAR_TESTNET_CCTP_DOMAIN,
+  encodeReceiveMessageCalldata,
+  fetchCctpV2Attestation,
+  isValidEvmTxHash,
+  isValidStellarTxHash,
+} from "../src/lib/cctp.ts";
 
 const USDC = "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
 const SMART_ACCOUNT = "CDZVZSUALLPJI5E65BC4SPGH3PQZ5URKBPZUMJYZ35MKQ5U62ZFRIKVY";
@@ -1098,4 +1105,43 @@ test("clearStaleOrFailedBridgeIntent resets failed or unbroadcast locks for seam
   );
   assert.equal(clearStaleOrFailedBridgeIntent(SMART_ACCOUNT, storage), false);
   assert.equal(storage.getItem(`veloce:bridge-active-intent:${SMART_ACCOUNT}`), intentThree.intentId);
+});
+
+test("encodeReceiveMessageCalldata encodes CCTP receiveMessage(bytes,bytes) and supports Stellar domain 27 attestation hashes", async () => {
+  const calldata = encodeReceiveMessageCalldata("0x01020304", "0xaabb");
+  assert.match(calldata, /^0x[0-9a-f]+$/);
+  // Selector (4 bytes) + 2 offsets (64 bytes) + len1 (32) + pad1 (32) + len2 (32) + pad2 (32) = 196 bytes = 392 hex chars + 0x
+  assert.equal(calldata.length, 2 + 196 * 2);
+
+  const stellarHash = "a".repeat(64);
+  assert.equal(isValidStellarTxHash(stellarHash), true);
+  assert.equal(isValidEvmTxHash(stellarHash), false);
+
+  const origFetch = globalThis.fetch;
+  let capturedUrl = "";
+  globalThis.fetch = async (url) => {
+    capturedUrl = String(url);
+    return new Response(
+      JSON.stringify({
+        messages: [
+          {
+            status: "complete",
+            attestation: "0x1122",
+            message: "0x3344",
+          },
+        ],
+      }),
+      { status: 200, headers: { "content-type": "application/json" } }
+    );
+  };
+  try {
+    const res = await fetchCctpV2Attestation({
+      sourceDomainId: STELLAR_TESTNET_CCTP_DOMAIN,
+      burnTxHash: stellarHash,
+    });
+    assert.equal(res.status, "complete");
+    assert.match(capturedUrl, /\/v2\/messages\/27\?transactionHash=/);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });

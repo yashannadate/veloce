@@ -7,7 +7,7 @@ import {
   upsertPublicSession,
   type SessionEventKind,
 } from "./db.ts";
-import { fetchCctpV2Attestation } from "./cctp.ts";
+import { checkBaseSepoliaUsdcDelivery, fetchCctpV2Attestation } from "./cctp.ts";
 import { discoverAnchorToml } from "./sep45.ts";
 
 const VALID_EVENT_KINDS = new Set<SessionEventKind>([
@@ -60,6 +60,27 @@ export async function handleSessionGet(
             err instanceof Error
               ? err.message
               : "CCTP V2 attestation check failed",
+        },
+      };
+    }
+  }
+
+  if (action === "base-sepolia-delivery") {
+    const recipient = searchParams.get("recipient")?.trim() || "";
+    try {
+      const delivery = await checkBaseSepoliaUsdcDelivery({
+        recipientAddress: recipient,
+      });
+      return { status: 200, body: { success: true, data: delivery } };
+    } catch (err) {
+      return {
+        status: 400,
+        body: {
+          success: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : "Base Sepolia delivery status check failed",
         },
       };
     }

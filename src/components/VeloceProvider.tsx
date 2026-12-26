@@ -13,10 +13,13 @@ import { PartialDualRuleSetupError } from "@/sdk/smartAccount";
 import {
   DEFAULT_RULE_TTL_LEDGERS,
   createBrowserPasskeyWallet,
+  disconnectBrowserPasskeyWallet,
   executeNegativeAttackProof,
   executeOwnerBumpInstanceTtl,
+  executeOwnerDeposit,
   executeOwnerFeeForwarderBridge,
   executeOwnerRouterBridge,
+  executeOwnerUsdcTransfer,
   executeOwnerWithdraw,
   executeSessionAtomicDeposit,
   extractAuthErrorSummary,
@@ -24,9 +27,11 @@ import {
   fetchSmartAccountSnapshot,
   formatStroopsToUsdc,
   getOrCreateBrowserSessionSigner,
-  installSessionDualRules,
+  installSingleSpendingLimitRule,
   readLastConnectedWalletMeta,
   reconnectBrowserPasskeyWallet,
+  recordPublicSessionEvent,
+  restoreBrowserPasskeyWallet,
   revokeSessionDualRules,
   rotateBrowserSessionSigner,
   ruleMatchesSessionPublicKey,
@@ -41,11 +46,10 @@ import type { SignedFeeQuote } from "@/lib/feeForwarder";
 import { clearStaleOrFailedBridgeIntent, hasMatchingPublicEvent, runPostConfirmationTasks, subscribeToBridgeIntents } from "@/lib/relayClient";
 import type { VeloceTabKey } from "@/sdk/VeloceModal";
 
-const DEFAULT_DEMO_ACCOUNT =
-  "CDZVZSUALLPJI5E65BC4SPGH3PQZ5URKBPZUMJYZ35MKQ5U62ZFRIKVY";
-
 type ErrorActionContext =
   | "deposit"
+  | "ownerDeposit"
+  | "transfer"
   | "bridge"
   | "policy"
   | "withdraw"
@@ -71,7 +75,7 @@ function sanitizeUiError(
   const raw = err instanceof Error ? err.message : String(err ?? "");
   if (!raw) return fallback;
   if (/Session key changed or policy not active/i.test(raw)) {
-    return "Session key changed or policy not active—click Re-Authorize Policy on /policy.";
+    return "Spending limit signer changed or limit is paused - re-enable your limit on /policy.";
   }
   if (
     /FEE_LIMIT_EXCEEDED|exceeds elevated cap|resource fee .* exceeds|HTTP 413/i.test(
@@ -121,6 +125,26 @@ function sanitizeUiError(
     return "Enter a valid USDC amount greater than zero.";
   }
   if (
+    actionContext === "ownerDeposit" &&
+    /InvalidAmount|ZeroAmount|Error\(Contract,\s*#3\b\)|Amount must be greater than zero/i.test(
+      raw
+    )
+  ) {
+    return "Enter a valid USDC amount greater than zero.";
+  }
+  if (
+    actionContext === "transfer" &&
+    /Error\(Contract,\s*#13\b\)/i.test(raw)
+  ) {
+    return "Recipient Stellar account does not have an active USDC trustline or balance entry on Testnet.";
+  }
+  if (
+    actionContext === "transfer" &&
+    /Recipient cannot be|Enter a valid Stellar recipient/i.test(raw)
+  ) {
+    return raw;
+  }
+  if (
     (actionContext === "deposit" || actionContext === "policy") &&
     /PolicyExpired|Error\(Contract,\s*#13\b\)|Session expired \(/i.test(raw)
   ) {
@@ -151,7 +175,7 @@ function sanitizeUiError(
     )
   ) {
     const summary = extractAuthErrorSummary(raw);
-    return `Session authorization rejected (${summary}). Session key changed or policy not active—click Re-Authorize Policy on /policy.`;
+    return `Authorization rejected (${summary}). Re-enable your spending limit on /policy.`;
   }
   if (
     actionContext !== "bridge" &&
@@ -159,14 +183,16 @@ function sanitizeUiError(
       raw
     )
   ) {
-    return "Spending policy rule is not active on-chain—click Re-Authorize Policy on /policy.";
+    return "Spending limit rule is currently paused - enable your limit on /policy.";
   }
   if (
     /InsufficientBalance|resulting balance|balance is not sufficient|Error\(Contract,\s*#10\b\)|insufficient.*balance/i.test(
       raw
     )
   ) {
-    return "Insufficient USDC balance in your Passkey Wallet for this deposit.";
+    return actionContext === "transfer"
+      ? "Insufficient Spendable Wallet USDC for this transfer."
+      : "Insufficient USDC balance in your Passkey Wallet for this deposit.";
   }
   if (/Failed to fetch|NetworkError|ECONNREFUSED|ETIMEDOUT|timeout/i.test(raw)) {
     return "Network request to Stellar Testnet failed or timed out. Please check your connection and retry.";
@@ -224,6 +250,15 @@ export interface PolicyOperationProgress {
   stepDescription: string;
 }
 
+export interface LatestCrossChainTx {
+  txHash: string;
+  recipientEvmAddress: string;
+  amountUsdc: string;
+  timestamp: string;
+}
+
+const LATEST_CROSSCHAIN_TX_KEY = "veloce:latest-crosschain-tx:v1";
+
 interface VeloceContextValue {
   relayerHealth: RelayerHealthStatus | null;
   kit: SmartAccountKit | null;
@@ -240,6 +275,7 @@ interface VeloceContextValue {
   policyProgress: PolicyOperationProgress | null;
   setBanner: (banner: ActionBanner | null) => void;
   lastTxHash?: string;
+  latestCrossChainTx: LatestCrossChainTx | null;
   modalOpen: boolean;
   modalTab: VeloceTabKey;
   openModal: (tab?: VeloceTabKey) => void;
@@ -249,13 +285,19 @@ interface VeloceContextValue {
   inspectAccount: (targetId: string) => Promise<void>;
   createWalletAction: () => Promise<void>;
   reconnectWalletAction: () => Promise<void>;
+  signOutAction: () => Promise<void>;
   setupPolicyAction: (capUsdc: string, ttlLedgers?: number) => Promise<void>;
   revokePolicyAction: () => Promise<void>;
   sessionDepositAction: (amountUsdc: string) => Promise<void>;
   runSecurityCheckAction: (
     kind: "wrong_recipient" | "approve_bypass"
   ) => Promise<void>;
+  ownerDepositAction: (amountUsdc: string) => Promise<void>;
   ownerWithdrawAction: (amountUsdc: string) => Promise<void>;
+  ownerTransferAction: (
+    recipientAddress: string,
+    amountUsdc: string
+  ) => Promise<boolean>;
   routerBridgeAction: (params: {
     amountUsdc: string;
     recipientEvmAddress: string;
@@ -272,6 +314,9 @@ interface VeloceContextValue {
   resetBridgeModeStateAction: () => void;
   renewVaultStorageAction: () => Promise<void>;
   rotateSessionKeyAction: () => void;
+  recordActivityEvent: (
+    evt: Omit<PublicSessionEvent, "id" | "timestamp">
+  ) => Promise<void>;
 }
 
 const VeloceContext = createContext<VeloceContextValue | null>(null);
@@ -295,6 +340,8 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
   const [policyProgress, setPolicyProgress] =
     useState<PolicyOperationProgress | null>(null);
   const [lastTxHash, setLastTxHash] = useState<string | undefined>(undefined);
+  const [latestCrossChainTx, setLatestCrossChainTx] =
+    useState<LatestCrossChainTx | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [modalTab, setModalTab] = useState<VeloceTabKey>("passkey");
   const [attackResult, setAttackResult] = useState<AttackOutcome | null>(null);
@@ -404,16 +451,43 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let active = true;
-    void Promise.resolve().then(() => {
+    void (async () => {
       if (!active) return;
       const signer = getOrCreateBrowserSessionSigner();
       sessionPubRef.current = signer.publicKey;
       setSessionSigner(signer);
+
+      try {
+        const rawLatest = window.localStorage.getItem(LATEST_CROSSCHAIN_TX_KEY);
+        if (rawLatest) {
+          const parsed = JSON.parse(rawLatest) as Partial<LatestCrossChainTx>;
+          if (typeof parsed.txHash === "string" && parsed.txHash.length >= 64) {
+            setLatestCrossChainTx({
+              txHash: parsed.txHash,
+              recipientEvmAddress: parsed.recipientEvmAddress ?? "",
+              amountUsdc: parsed.amountUsdc ?? "",
+              timestamp: parsed.timestamp ?? new Date().toISOString(),
+            });
+          }
+        }
+      } catch {
+        // Ignore malformed cross-chain receipt metadata.
+      }
+
       const saved = readLastConnectedWalletMeta();
-      const initialAccount = saved?.smartAccountId || DEFAULT_DEMO_ACCOUNT;
-      setSmartAccountId(initialAccount);
-      void loadSnapshot(initialAccount, null);
-    });
+      if (saved?.smartAccountId) {
+        setSmartAccountId(saved.smartAccountId);
+        const restored = await restoreBrowserPasskeyWallet();
+        if (!active) return;
+        if (restored) {
+          setKit(restored.kit);
+          setSmartAccountId(restored.smartAccountId);
+          void loadSnapshot(restored.smartAccountId, restored.kit);
+        } else {
+          void loadSnapshot(saved.smartAccountId, null);
+        }
+      }
+    })();
 
     fetchRelayerHealth()
       .then((health) => {
@@ -434,6 +508,15 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
       active = false;
     };
   }, [loadSnapshot]);
+
+  // Auto-dismiss viewport toast notifications after 4 seconds
+  useEffect(() => {
+    if (!banner) return;
+    const timer = window.setTimeout(() => {
+      setBanner((current) => (current === banner ? null : current));
+    }, 4000);
+    return () => window.clearTimeout(timer);
+  }, [banner]);
 
   // Visibility-aware background polling (every 6s) plus immediate focus/visibility sync
   useEffect(() => {
@@ -549,9 +632,8 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
       });
       setBanner({
         tone: "success",
-        title: "Passkey Wallet Ready",
-        detail:
-          "Your biometric wallet is deployed. Next, configure a spending policy to enable automated deposits.",
+        title: "Passkey Created!",
+        detail: "Secured on this device - no seed phrase needed.",
         txHash: created.deployTxHash,
       });
     } catch (err) {
@@ -584,13 +666,13 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
       });
       setBanner({
         tone: "success",
-        title: "Wallet Reconnected",
-        detail: "Owner passkey controls are active in this browser session.",
+        title: "Signed In",
+        detail: "Owner passkey controls restored for this browser session.",
       });
     } catch (err) {
       setBanner({
         tone: "error",
-        title: "Reconnect Failed",
+        title: "Sign In Failed",
         detail: sanitizeUiError(
           err,
           "Could not reconnect your passkey wallet in this browser."
@@ -600,6 +682,31 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
       setBusyAction(null);
     }
   }, [loadSnapshot, pushEvent]);
+
+  const signOutAction = useCallback(async () => {
+    setBusyAction("signOut");
+    try {
+      await disconnectBrowserPasskeyWallet(kit);
+      kitRef.current = null;
+      setKit(null);
+      setSmartAccountId("");
+      setSnapshot(null);
+      setLiveEvents([]);
+      setAttackResult(null);
+      setLastTxHash(undefined);
+      setLatestCrossChainTx(null);
+      if (typeof window !== "undefined") {
+        window.localStorage.removeItem(LATEST_CROSSCHAIN_TX_KEY);
+      }
+      setBanner({
+        tone: "info",
+        title: "Signed Out",
+        detail: "Passkey session cleared from this browser.",
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  }, [kit]);
 
   const setupPolicyAction = useCallback(
     async (capUsdc: string, ttlLedgers = DEFAULT_RULE_TTL_LEDGERS) => {
@@ -619,77 +726,67 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
       setPolicyProgress({
         kind: "setup",
         currentStep: 1,
-        totalSteps: 2,
+        totalSteps: 1,
         phase: "awaiting_passkey",
-        stepTitle: "Step 1 of 2: Approve Spending Cap Rule",
+        stepTitle: "Confirm with Your Passkey",
         stepDescription:
-          "Confirm with your passkey to lock your cumulative USDC limit and transfers-only policy on-chain.",
+          "One biometric confirmation activates your daily USDC spending limit on-chain.",
       });
       try {
-        const res = await installSessionDualRules({
+        const res = await installSingleSpendingLimitRule({
           kit,
           smartAccountId,
           sessionPublicKey: sessionSigner.publicKey,
           maxCapUsdc: capUsdc,
           ttlLedgers,
-          onProgress: ({ step, totalSteps, phase }) => {
+          onProgress: ({ phase }) => {
             setPolicyProgress({
               kind: "setup",
-              currentStep: step,
-              totalSteps,
+              currentStep: 1,
+              totalSteps: 1,
               phase,
               stepTitle:
-                step === 1
-                  ? "Step 1 of 2: Approve Spending Cap Rule"
-                  : "Step 2 of 2: Pair Protected Vault Access",
+                phase === "awaiting_passkey"
+                  ? "Confirm with Your Passkey"
+                  : "Activating Limit on Stellar",
               stepDescription:
-                step === 1
-                  ? phase === "awaiting_passkey"
-                    ? "Confirm with your passkey to lock your cumulative USDC limit and transfers-only policy on-chain."
-                    : "Confirming your spending cap rule on Stellar Testnet before Step 2..."
-                  : phase === "awaiting_passkey"
-                    ? "First confirmation succeeded. Confirm once more with your passkey to pair your Protected Vault so automated deposits work."
-                    : "Activating your Protected Vault rule on Stellar Testnet...",
+                phase === "awaiting_passkey"
+                  ? "One biometric confirmation activates your daily USDC spending limit on-chain."
+                  : "Confirming your daily spending limit on Stellar Testnet...",
             });
           },
         });
-        setLastTxHash(res.vaultRuleTxHash);
-        await loadSnapshot(
-          smartAccountId,
-          kit,
-          res.usdcRuleId,
-          res.vaultRuleId
-        );
+        setLastTxHash(res.usdcRuleTxHash);
+        await loadSnapshot(smartAccountId, kit, res.usdcRuleId);
         pushEvent({
           kind: "dual_rules_installed",
-          title: `Authorized $${capUsdc} USDC Policy`,
-          detail: "Spending cap, vault lock, and expiration active on-chain.",
-          txHash: res.vaultRuleTxHash,
+          title: `Daily Limit Active ($${capUsdc}/day)`,
+          detail: `Enabled up to $${capUsdc} USDC daily limit on-chain.`,
+          txHash: res.usdcRuleTxHash,
           status: "success",
         });
         setBanner({
           tone: "success",
-          title: "Spending Policy Activated",
-          detail: `Automated deposits are now capped at $${capUsdc} USDC.`,
-          txHash: res.vaultRuleTxHash,
+          title: "Spending Limit Saved",
+          detail: `Active - Up to $${capUsdc}/day.`,
+          txHash: res.usdcRuleTxHash,
         });
       } catch (err) {
         if (err instanceof PartialDualRuleSetupError) {
           await loadSnapshot(smartAccountId, kit, err.usdcRuleId);
           setBanner({
             tone: "error",
-            title: "Partial Policy Setup",
-            detail:
-              "Spending policy rule installed, but the paired vault rule did not finish. Refresh or revoke before retrying.",
+            title: "Spending Limit Setup Incomplete",
+            detail: "Please try enabling your spending limit again.",
             txHash: err.usdcRuleTxHash,
           });
         } else {
           setBanner({
             tone: "error",
-            title: "Policy Authorization Failed",
+            title: "Could Not Enable Spending Limit",
             detail: sanitizeUiError(
               err,
-              "Could not activate spending policy. Verify passkey approval and gas sponsor status.",
+              "Could not activate spending limit. Please try again.",
               "policy"
             ),
           });
@@ -709,14 +806,13 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
       setBanner({
         tone: "error",
         title: "Passkey Authorization Required",
-        detail: "Reconnect your passkey wallet to revoke active session access.",
+        detail: "Sign in with your passkey wallet to pause spending limits.",
       });
       return;
     }
-    const knownCount = [snapshot?.usdcRule?.id, snapshot?.vaultRule?.id].filter(
-      (id): id is number => typeof id === "number"
-    ).length;
-    const initialTotal = knownCount === 1 ? 1 : 2;
+
+    const primaryRuleId =
+      snapshot?.usdcRule?.id ?? snapshot?.vaultRule?.id ?? undefined;
 
     setBusyAction("revokeRules");
     busyActionRef.current = "revokeRules";
@@ -724,50 +820,33 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
     setPolicyProgress({
       kind: "revoke",
       currentStep: 1,
-      totalSteps: initialTotal,
+      totalSteps: 1,
       phase: "awaiting_passkey",
-      stepTitle:
-        initialTotal === 1
-          ? "Confirm Passkey to Revoke Access"
-          : "Step 1 of 2: Disable Spending Rule",
+      stepTitle: "Confirm Passkey to Pause Limit",
       stepDescription:
-        initialTotal === 1
-          ? "Confirm with your passkey to remove the remaining session permission on-chain."
-          : "Confirm with your passkey to disable session USDC spending immediately (followed by clearing vault access).",
+        "One biometric confirmation pauses your active spending limit immediately.",
     });
     try {
       const res = await revokeSessionDualRules({
         kit,
         smartAccountId,
-        usdcRuleId: snapshot?.usdcRule?.id,
-        vaultRuleId: snapshot?.vaultRule?.id,
+        usdcRuleId: primaryRuleId,
+        vaultRuleId: undefined,
         sessionPublicKey: sessionSigner.publicKey,
-        onProgress: ({ step, totalSteps, phase }) => {
+        onProgress: ({ phase }) => {
           setPolicyProgress({
             kind: "revoke",
-            currentStep: step,
-            totalSteps,
+            currentStep: 1,
+            totalSteps: 1,
             phase,
             stepTitle:
-              totalSteps === 1
-                ? "Confirm Passkey to Revoke Access"
-                : `Step ${step} of ${totalSteps}: ${
-                    step === 1
-                      ? "Disable Spending Rule"
-                      : "Clear Vault Execution Rule"
-                  }`,
+              phase === "awaiting_passkey"
+                ? "Confirm Passkey to Pause Limit"
+                : "Pausing Spending Limit...",
             stepDescription:
-              totalSteps === 1
-                ? phase === "awaiting_passkey"
-                  ? "Confirm with your passkey to remove the remaining session permission on-chain."
-                  : "Confirming revocation on Stellar Testnet..."
-                : step === 1
-                  ? phase === "awaiting_passkey"
-                    ? "Confirm with your passkey to disable session USDC spending immediately."
-                    : "Disabling spending rule on Stellar Testnet before Step 2..."
-                  : phase === "awaiting_passkey"
-                    ? "First rule removed. Confirm once more with your passkey to finish clearing vault permissions."
-                    : "Finalizing full session revocation on Stellar Testnet...",
+              phase === "awaiting_passkey"
+                ? "One biometric confirmation pauses your active spending limit immediately."
+                : "Updating your on-chain limit status on Stellar Testnet...",
           });
         },
       });
@@ -775,24 +854,24 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
       await loadSnapshot(smartAccountId, kit);
       pushEvent({
         kind: "rules_revoked",
-        title: "Session Access Revoked",
-        detail: "Owner passkey disabled automated transfers on-chain.",
+        title: "Paused Spending Limit",
+        detail: "Automated spending limit is now paused on-chain.",
         txHash: res.txHashes[0],
         status: "success",
       });
       setBanner({
         tone: "success",
-        title: "Session Access Revoked",
-        detail: "Automated session signers can no longer move funds.",
+        title: "Spending Limit Paused",
+        detail: "Spending limit paused. Your wallet and vault funds remain safe.",
         txHash: res.txHashes[0],
       });
     } catch (err) {
       setBanner({
         tone: "error",
-        title: "Revocation Failed",
+        title: "Could Not Pause Limit",
         detail: sanitizeUiError(
           err,
-          "Could not revoke active session access. Please retry passkey confirmation."
+          "Could not pause active spending limit. Please retry passkey confirmation."
         ),
       });
     } finally {
@@ -804,11 +883,9 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
 
   const sessionKeyMatchesPolicy = Boolean(
     snapshot?.usdcRule &&
-      snapshot?.vaultRule &&
       snapshot.policyConfig.installed &&
       sessionSigner.secret &&
-      ruleMatchesSessionPublicKey(snapshot.usdcRule, sessionSigner.publicKey) &&
-      ruleMatchesSessionPublicKey(snapshot.vaultRule, sessionSigner.publicKey)
+      ruleMatchesSessionPublicKey(snapshot.usdcRule, sessionSigner.publicKey)
   );
 
   const sessionDepositAction = useCallback(
@@ -821,18 +898,18 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
       ) {
         setBanner({
           tone: "error",
-          title: "Active Policy Required",
+          title: "Spending Limit Required",
           detail:
-            "Session key changed or policy not active—click Re-Authorize Policy on /policy.",
+            "Spending limit rule is currently paused - re-enable it on /policy.",
         });
         return;
       }
       if (!sessionKeyMatchesPolicy) {
         setBanner({
           tone: "error",
-          title: "Session Key Mismatch",
+          title: "Spending Limit Re-Sync Needed",
           detail:
-            "Session key changed or policy not active—click Re-Authorize Policy on /policy.",
+            "Spending limit signer changed or limit is paused - re-enable it on /policy.",
         });
         return;
       }
@@ -1041,6 +1118,57 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
     [smartAccountId, snapshot, sessionSigner.secret, kit, loadSnapshot, pushEvent]
   );
 
+  const ownerDepositAction = useCallback(
+    async (amountUsdc: string) => {
+      if (!kit || !kit.isConnected || kit.contractId !== smartAccountId) {
+        setBanner({
+          tone: "error",
+          title: "Owner Passkey Required",
+          detail:
+            "Vault deposits require your biometric passkey approval. Reconnect your wallet first.",
+        });
+        return;
+      }
+      setBusyAction("ownerDeposit");
+      setBanner(null);
+      try {
+        const res = await executeOwnerDeposit({
+          kit,
+          smartAccountId,
+          amountUsdc,
+        });
+        setLastTxHash(res.txHash);
+        await loadSnapshot(smartAccountId, kit);
+        pushEvent({
+          kind: "deposit_executed",
+          title: `Deposited $${amountUsdc} USDC to Vault`,
+          detail: "Moved spendable wallet USDC into your Protected Vault.",
+          txHash: res.txHash,
+          status: "success",
+        });
+        setBanner({
+          tone: "success",
+          title: "Vault Deposit",
+          detail: `Deposited $${amountUsdc} USDC into Protected Vault.`,
+          txHash: res.txHash,
+        });
+      } catch (err) {
+        setBanner({
+          tone: "error",
+          title: "Vault Deposit Failed",
+          detail: sanitizeUiError(
+            err,
+            "Could not complete vault deposit. Verify wallet balance and passkey confirmation.",
+            "ownerDeposit"
+          ),
+        });
+      } finally {
+        setBusyAction(null);
+      }
+    },
+    [kit, smartAccountId, loadSnapshot, pushEvent]
+  );
+
   const ownerWithdrawAction = useCallback(
     async (amountUsdc: string) => {
       if (!kit || !kit.isConnected || kit.contractId !== smartAccountId) {
@@ -1071,8 +1199,8 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
         });
         setBanner({
           tone: "success",
-          title: `Withdrew $${amountUsdc} USDC`,
-          detail: "Funds returned to your primary passkey wallet.",
+          title: "Vault Withdrawal",
+          detail: `Withdrew $${amountUsdc} USDC back to your spendable wallet.`,
           txHash: res.txHash,
         });
       } catch (err) {
@@ -1085,6 +1213,60 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
             "withdraw"
           ),
         });
+      } finally {
+        setBusyAction(null);
+      }
+    },
+    [kit, smartAccountId, loadSnapshot, pushEvent]
+  );
+
+  const ownerTransferAction = useCallback(
+    async (recipientAddress: string, amountUsdc: string): Promise<boolean> => {
+      if (!kit || !kit.isConnected || kit.contractId !== smartAccountId) {
+        setBanner({
+          tone: "error",
+          title: "Owner Passkey Required",
+          detail:
+            "Sending USDC requires your biometric passkey approval. Reconnect your wallet first.",
+        });
+        return false;
+      }
+      setBusyAction("ownerTransfer");
+      setBanner(null);
+      try {
+        const res = await executeOwnerUsdcTransfer({
+          kit,
+          smartAccountId,
+          recipientAddress,
+          amountUsdc,
+        });
+        setLastTxHash(res.txHash);
+        await loadSnapshot(smartAccountId, kit);
+        pushEvent({
+          kind: "deposit_executed",
+          title: `Sent $${amountUsdc} USDC`,
+          detail: `Sent from spendable wallet to ${shortAddress(res.recipientAddress)}.`,
+          txHash: res.txHash,
+          status: "success",
+        });
+        setBanner({
+          tone: "success",
+          title: "Send USDC Complete",
+          detail: `Sent $${amountUsdc} USDC from your spendable wallet.`,
+          txHash: res.txHash,
+        });
+        return true;
+      } catch (err) {
+        setBanner({
+          tone: "error",
+          title: "Transfer Failed",
+          detail: sanitizeUiError(
+            err,
+            "Could not send USDC. Verify recipient address, wallet balance, and passkey approval.",
+            "transfer"
+          ),
+        });
+        return false;
       } finally {
         setBusyAction(null);
       }
@@ -1277,6 +1459,19 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
         }
         const confirmedOutcome = result.outcome;
         if (confirmedOutcome.status !== "confirmed") return undefined;
+        const nextCrossChainTx: LatestCrossChainTx = {
+          txHash: confirmedOutcome.txHash,
+          recipientEvmAddress: params.recipientEvmAddress,
+          amountUsdc: params.amountUsdc,
+          timestamp: new Date().toISOString(),
+        };
+        setLatestCrossChainTx(nextCrossChainTx);
+        if (typeof window !== "undefined") {
+          window.localStorage.setItem(
+            LATEST_CROSSCHAIN_TX_KEY,
+            JSON.stringify(nextCrossChainTx)
+          );
+        }
         const sentFormatted = Number(params.amountUsdc).toFixed(2);
         const feeFormatted = params.quote
           ? formatStroopsToUsdc(BigInt(params.quote.feeStroops), 2)
@@ -1395,11 +1590,24 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
     setSessionSigner(rotateBrowserSessionSigner());
     setBanner({
       tone: "info",
-      title: "Session Credential Rotated",
+      title: "Device Key Refreshed",
       detail:
-        "Generated a fresh browser session key. Authorize a policy if you want this new session key active on-chain.",
+        "Generated a fresh device key. Enable a spending limit on /policy if needed.",
     });
   }, []);
+
+  const recordActivityEvent = useCallback(
+    async (evt: Omit<PublicSessionEvent, "id" | "timestamp">) => {
+      pushEvent(evt);
+      if (smartAccountId) {
+        await recordPublicSessionEvent({
+          smartAccountId,
+          event: evt,
+        });
+      }
+    },
+    [pushEvent, smartAccountId]
+  );
 
   const isOwnerConnected =
     Boolean(kit?.isConnected) && kit?.contractId === smartAccountId;
@@ -1422,6 +1630,7 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
         policyProgress,
         setBanner,
         lastTxHash,
+        latestCrossChainTx,
         modalOpen,
         modalTab,
         openModal,
@@ -1431,16 +1640,20 @@ export function VeloceProvider({ children }: { children: React.ReactNode }) {
         inspectAccount,
         createWalletAction,
         reconnectWalletAction,
+        signOutAction,
         setupPolicyAction,
         revokePolicyAction,
         sessionDepositAction,
         runSecurityCheckAction,
+        ownerDepositAction,
         ownerWithdrawAction,
+        ownerTransferAction,
         routerBridgeAction,
         clearFailedBridgeIntentAction,
         resetBridgeModeStateAction,
         renewVaultStorageAction,
         rotateSessionKeyAction,
+        recordActivityEvent,
       }}
     >
       {children}

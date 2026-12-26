@@ -1,3 +1,6 @@
+import { keccak_256 } from "@noble/hashes/sha3.js";
+import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
+
 export type CctpChainKey =
   | "base-sepolia"
   | "arbitrum-sepolia"
@@ -17,6 +20,9 @@ export interface CctpSourceChainConfig {
 
 export const STELLAR_TESTNET_CCTP_DOMAIN = 27;
 export const CIRCLE_IRIS_V2_SANDBOX_URL = "https://iris-api-sandbox.circle.com";
+export const BASE_SEPOLIA_RPC_URL = "https://sepolia.base.org";
+export const BASE_SEPOLIA_MESSAGE_TRANSMITTER_V2 =
+  "0xE737e5cEBEEBa77EFE34D4aa090756590b1CE275";
 export const STELLAR_CCTP_FORWARDER_PLACEHOLDER =
   "CCTP V2 Forwarder (Testnet Orchestration Preview)";
 
@@ -110,6 +116,169 @@ export function isValidEvmTxHash(hash: string): boolean {
   return /^0x[0-9a-fA-F]{64}$/.test(hash.trim());
 }
 
+export function isValidStellarTxHash(hash: string): boolean {
+  return /^[0-9a-fA-F]{64}$/.test(hash.trim());
+}
+
+export function encodeReceiveMessageCalldata(
+  messageHex: string,
+  attestationHex: string
+): string {
+  const cleanMsg = messageHex.trim().replace(/^0x/i, "");
+  const cleanAtt = attestationHex.trim().replace(/^0x/i, "");
+  if (
+    cleanMsg.length === 0 ||
+    cleanMsg.length % 2 !== 0 ||
+    !/^[0-9a-fA-F]+$/.test(cleanMsg) ||
+    cleanAtt.length === 0 ||
+    cleanAtt.length % 2 !== 0 ||
+    !/^[0-9a-fA-F]+$/.test(cleanAtt)
+  ) {
+    throw new Error("Invalid CCTP message or attestation hex payload.");
+  }
+
+  const msgBytes = hexToBytes(cleanMsg);
+  const attBytes = hexToBytes(cleanAtt);
+  const msgPadLen = Math.ceil(msgBytes.length / 32) * 32;
+  const attPadLen = Math.ceil(attBytes.length / 32) * 32;
+
+  const selector = keccak_256(
+    new TextEncoder().encode("receiveMessage(bytes,bytes)")
+  ).slice(0, 4);
+
+  const offset1 = 64;
+  const offset2 = 64 + 32 + msgPadLen;
+  const totalBytes = 4 + 32 + 32 + 32 + msgPadLen + 32 + attPadLen;
+  const out = new Uint8Array(totalBytes);
+
+  const writeUint256 = (offset: number, value: number) => {
+    const hex = value.toString(16).padStart(64, "0");
+    out.set(hexToBytes(hex), offset);
+  };
+
+  out.set(selector, 0);
+  writeUint256(4, offset1);
+  writeUint256(36, offset2);
+  writeUint256(68, msgBytes.length);
+  out.set(msgBytes, 100);
+  const attLenOffset = 100 + msgPadLen;
+  writeUint256(attLenOffset, attBytes.length);
+  out.set(attBytes, attLenOffset + 32);
+
+  return `0x${bytesToHex(out)}`;
+}
+
+export interface BaseSepoliaDeliveryStatus {
+  recipientAddress: string;
+  delivered: boolean;
+  mintTxHash?: string;
+  blockNumber?: number;
+  balanceUsdc: string;
+  explorerAddressUrl: string;
+  explorerTxUrl?: string;
+}
+
+export async function checkBaseSepoliaUsdcDelivery(params: {
+  recipientAddress: string;
+  rpcUrl?: string;
+}): Promise<BaseSepoliaDeliveryStatus> {
+  const recipient = params.recipientAddress.trim();
+  if (!/^0x[a-fA-F0-9]{40}$/.test(recipient)) {
+    throw new Error("Valid 20-byte Base Sepolia EVM address is required.");
+  }
+
+  const rpcUrl = params.rpcUrl || BASE_SEPOLIA_RPC_URL;
+  const usdcAddress = CCTP_SOURCE_CHAINS["base-sepolia"].usdcAddress;
+  const explorerAddressUrl = `https://sepolia.basescan.org/address/${recipient}#tokentxns`;
+  const paddedRecipient = `0x${recipient.slice(2).toLowerCase().padStart(64, "0")}`;
+
+  const jsonRpc = async (method: string, rpcParams: unknown[]) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6_000);
+    try {
+      const res = await fetch(rpcUrl, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: rpcParams }),
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      const json = (await res.json()) as { result?: unknown };
+      return json.result;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  let balanceUsdc = "0.00";
+  let mintTxHash: string | undefined;
+  let blockNumber: number | undefined;
+
+  try {
+    const balanceSelector = bytesToHex(
+      keccak_256(new TextEncoder().encode("balanceOf(address)")).slice(0, 4)
+    );
+    const callData = `0x${balanceSelector}${paddedRecipient.slice(2)}`;
+    const [rawBal, rawBlock] = await Promise.all([
+      jsonRpc("eth_call", [{ to: usdcAddress, data: callData }, "latest"]),
+      jsonRpc("eth_blockNumber", []),
+    ]);
+
+    if (typeof rawBal === "string" && /^0x[0-9a-fA-F]+$/.test(rawBal)) {
+      const units = BigInt(rawBal);
+      const whole = units / 1_000_000n;
+      const frac = (units % 1_000_000n).toString().padStart(6, "0").slice(0, 2);
+      balanceUsdc = `${whole}.${frac}`;
+    }
+
+    if (typeof rawBlock === "string" && /^0x[0-9a-fA-F]+$/.test(rawBlock)) {
+      const latest = Number.parseInt(rawBlock, 16);
+      const fromBlock = Math.max(0, latest - 600);
+      const transferTopic = `0x${bytesToHex(
+        keccak_256(new TextEncoder().encode("Transfer(address,address,uint256)"))
+      )}`;
+      const zeroTopic = `0x${"0".repeat(64)}`;
+      const rawLogs = await jsonRpc("eth_getLogs", [
+        {
+          address: usdcAddress,
+          fromBlock: `0x${fromBlock.toString(16)}`,
+          toBlock: "latest",
+          topics: [transferTopic, zeroTopic, paddedRecipient],
+        },
+      ]);
+      if (Array.isArray(rawLogs) && rawLogs.length > 0) {
+        const latestLog = rawLogs[rawLogs.length - 1] as {
+          transactionHash?: unknown;
+          blockNumber?: unknown;
+        };
+        if (typeof latestLog.transactionHash === "string") {
+          mintTxHash = latestLog.transactionHash;
+        }
+        if (
+          typeof latestLog.blockNumber === "string" &&
+          /^0x[0-9a-fA-F]+$/.test(latestLog.blockNumber)
+        ) {
+          blockNumber = Number.parseInt(latestLog.blockNumber, 16);
+        }
+      }
+    }
+  } catch {
+    // Non-fatal Base Sepolia RPC lookup fallback.
+  }
+
+  return {
+    recipientAddress: recipient,
+    delivered: Boolean(mintTxHash),
+    mintTxHash,
+    blockNumber,
+    balanceUsdc,
+    explorerAddressUrl,
+    explorerTxUrl: mintTxHash
+      ? `https://sepolia.basescan.org/tx/${mintTxHash}`
+      : undefined,
+  };
+}
+
 export function usdcDecimalToStroopsString(amountUsdc: string): string {
   const cleaned = amountUsdc.trim();
   if (!/^\d+(\.\d{1,7})?$/.test(cleaned)) {
@@ -186,8 +355,17 @@ export async function fetchCctpV2Attestation(params: {
   irisBaseUrl?: string;
 }): Promise<CctpAttestationResult> {
   const burnTxHash = params.burnTxHash.trim();
-  if (!isValidEvmTxHash(burnTxHash)) {
-    throw new Error("Burn transaction hash must be a 0x-prefixed 64-hex hash.");
+  const isStellarDomain = params.sourceDomainId === STELLAR_TESTNET_CCTP_DOMAIN;
+  if (
+    isStellarDomain
+      ? !isValidStellarTxHash(burnTxHash) && !isValidEvmTxHash(burnTxHash)
+      : !isValidEvmTxHash(burnTxHash)
+  ) {
+    throw new Error(
+      isStellarDomain
+        ? "Stellar transfer hash must be a 64-character hex string."
+        : "Burn transaction hash must be a 0x-prefixed 64-hex hash."
+    );
   }
   if (!Number.isInteger(params.sourceDomainId) || params.sourceDomainId < 0) {
     throw new Error("Invalid CCTP source domain ID.");
@@ -268,7 +446,9 @@ export async function fetchCctpV2Attestation(params: {
       eventNonce: msg.eventNonce,
       irisEndpoint,
       note: isComplete
-        ? "Attestation verified by Circle Iris V2 Sandbox. Ready for Stellar CctpForwarder minting once Testnet CCTP forwarder is deployed."
+        ? params.sourceDomainId === STELLAR_TESTNET_CCTP_DOMAIN
+          ? "Attestation verified by Circle Iris V2 Sandbox. Ready for Base Sepolia USDC delivery via MessageTransmitterV2."
+          : "Attestation verified by Circle Iris V2 Sandbox. Ready for Stellar CctpForwarder minting once Testnet CCTP forwarder is deployed."
         : `Iris status: ${msg.status ?? "pending_confirmations"}. Waiting for block finality.`,
     };
   } catch (err) {

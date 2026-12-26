@@ -16,16 +16,16 @@ import {
   ChevronDown,
   ChevronRight,
   Check,
+  Clock,
   Copy,
   Fingerprint,
   Globe,
   KeyRound,
-  Layers,
+  LogOut,
   Menu,
   ShieldCheck,
   Wallet,
   X,
-  Zap,
 } from "lucide-react";
 import { stellarExpertTxUrl } from "@/lib/orchestrator";
 import { SmoothScrollProvider } from "@/components/SmoothScrollProvider";
@@ -39,7 +39,7 @@ interface MegaMenuLink {
   href: string;
   title: string;
   description: string;
-  icon: "wallet" | "transfers" | "policy" | "sessions" | "architecture";
+  icon: "wallet" | "transfers" | "policy" | "activity";
 }
 
 interface MegaMenuColumn {
@@ -49,54 +49,47 @@ interface MegaMenuColumn {
 
 const PRODUCT_MENU_COLUMNS: MegaMenuColumn[] = [
   {
-    heading: "CUSTODY & RAILS",
+    heading: "WALLET & TRANSFERS",
     items: [
       {
         href: "/wallet",
-        title: "Passkey Wallet & Vault",
-        description: "Biometric custody, balances & owner withdrawals",
+        title: "Wallet & Vault",
+        description:
+          "Biometric passkey custody, spendable balances & protected vault",
         icon: "wallet",
       },
       {
         href: "/transfers",
-        title: "Cross-Chain & Stealth Bridge",
-        description: "Base Sepolia CCTP, USDC fee quotes & stealth inbox",
+        title: "Send & Receive",
+        description:
+          "Gasless Base Sepolia transfers & private stealth delivery",
         icon: "transfers",
       },
     ],
   },
   {
-    heading: "GUARDRAILS & SESSIONS",
+    heading: "CONTROLS & HISTORY",
     items: [
       {
         href: "/policy",
-        title: "On-Chain Policy Engine",
-        description: "Cumulative USDC caps, expiry & instant revocation",
+        title: "Spending Limits",
+        description:
+          "Daily USDC spending limits, approved contacts & one-tap controls",
         icon: "policy",
       },
       {
-        href: "/sessions",
-        title: "Sessions & Guardrail Lab",
-        description: "Zero-prompt deposits & live attack simulations",
-        icon: "sessions",
-      },
-    ],
-  },
-  {
-    heading: "ARCHITECTURE",
-    items: [
-      {
-        href: "/how-it-works",
-        title: "How It Works",
-        description: "Interactive step-by-step security walkthrough",
-        icon: "architecture",
+        href: "/activity",
+        title: "Activity",
+        description:
+          "Transaction receipts, timestamps, filters & network status",
+        icon: "activity",
       },
     ],
   },
 ];
 
-const MOBILE_PRODUCT_CATEGORIES = PRODUCT_MENU_COLUMNS.slice(0, 2);
-const PRODUCT_PATHS = ["/wallet", "/transfers", "/policy", "/sessions"];
+const MOBILE_PRODUCT_CATEGORIES = PRODUCT_MENU_COLUMNS;
+const PRODUCT_PATHS = ["/wallet", "/policy", "/transfers", "/activity"];
 
 function renderMenuIcon(icon: MegaMenuLink["icon"]) {
   switch (icon) {
@@ -106,10 +99,8 @@ function renderMenuIcon(icon: MegaMenuLink["icon"]) {
       return <Globe className="h-4 w-4 text-[#5E5CE6]" />;
     case "policy":
       return <ShieldCheck className="h-4 w-4 text-[#5E5CE6]" />;
-    case "sessions":
-      return <Zap className="h-4 w-4 text-[#5E5CE6]" />;
-    case "architecture":
-      return <Layers className="h-4 w-4 text-[#5E5CE6]" />;
+    case "activity":
+      return <Clock className="h-4 w-4 text-[#5E5CE6]" />;
   }
 }
 
@@ -134,6 +125,7 @@ export function VeloceShell({
     setBanner,
     createWalletAction,
     reconnectWalletAction,
+    signOutAction,
     setupPolicyAction,
     sessionDepositAction,
     revokePolicyAction,
@@ -153,6 +145,11 @@ export function VeloceShell({
     try {
       await navigator.clipboard.writeText(smartAccountId);
       setCopiedAddress(smartAccountId);
+      setBanner({
+        tone: "success",
+        title: "Address Copied",
+        detail: `${smartAccountId.slice(0, 6)}...${smartAccountId.slice(-4)} copied to clipboard.`,
+      });
       if (copyFeedbackTimeout.current) {
         clearTimeout(copyFeedbackTimeout.current);
       }
@@ -338,12 +335,13 @@ export function VeloceShell({
                         transition={{ duration: 0.16, ease: "easeOut" }}
                         className="absolute left-0 top-full z-50 pt-2 will-change-transform"
                       >
-                        <VStack className="w-[680px] max-w-[calc(100vw-3rem)] rounded-2xl border border-neutral-200/80 bg-white p-6 shadow-[0_24px_60px_-15px_rgba(17,17,19,0.14)]">
+                        <VStack className="mx-auto w-[560px] max-w-[min(42rem,calc(100vw-3rem))] rounded-2xl border border-neutral-200/80 bg-white p-5 shadow-[0_24px_60px_-15px_rgba(17,17,19,0.14)]">
                           <Grid
-                            columns={{ minWidth: 160, max: 3 }}
-                            gap={6}
+                            columns={{ minWidth: 220, max: 2 }}
+                            gap={4}
                             width="100%"
                             align="start"
+                            className="mx-auto max-w-2xl grid-cols-1 md:grid-cols-2"
                           >
                             {PRODUCT_MENU_COLUMNS.map((col) => (
                               <VStack key={col.heading} gap={3} width="100%">
@@ -425,55 +423,69 @@ export function VeloceShell({
 
             {/* Desktop Right Action Pills */}
             <HStack align="center" gap={2} className="min-w-0 shrink-0">
-              {isOwnerConnected && smartAccountId && (
-                <button
-                  type="button"
-                  onClick={() => void copyActiveAccountAddress()}
-                  aria-label="Copy active Passkey Wallet address"
-                  title="Copy wallet address"
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#E9E9EE] bg-[#F7F7FA] px-3 py-1.5 text-xs font-medium text-[#111113] transition hover:border-[#5E5CE6]/40 hover:bg-[#F4F3F8] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5E5CE6] focus-visible:ring-offset-2"
-                >
-                  <StatusDot
-                    variant="success"
-                    label="Active Passkey Wallet"
-                    isPulsing
+              {isOwnerConnected && smartAccountId ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void copyActiveAccountAddress()}
+                    aria-label="Copy active Passkey Wallet address"
+                    title="Copy wallet address"
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#E9E9EE] bg-[#F7F7FA] px-3 py-1.5 text-xs font-medium text-[#111113] transition hover:border-[#5E5CE6]/40 hover:bg-[#F4F3F8] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5E5CE6] focus-visible:ring-offset-2"
+                  >
+                    <StatusDot
+                      variant="success"
+                      label="Active Passkey Wallet"
+                      isPulsing
+                    />
+                    <Text as="span" type="inherit" className="tabular-nums">
+                      {copiedAddress === smartAccountId
+                        ? "Copied!"
+                        : `${smartAccountId.slice(0, 4)}...${smartAccountId.slice(-4)}`}
+                    </Text>
+                    {copiedAddress === smartAccountId ? (
+                      <Check aria-hidden="true" className="h-3.5 w-3.5 text-emerald-700" />
+                    ) : (
+                      <Copy aria-hidden="true" className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    label="Sign Out"
+                    icon={<LogOut className="h-3.5 w-3.5" />}
+                    isLoading={busyAction === "signOut"}
+                    isDisabled={busyAction !== null && busyAction !== "signOut"}
+                    onClick={() => void signOutAction()}
                   />
-                  <Text as="span" type="inherit" className="tabular-nums">
-                    {copiedAddress === smartAccountId
-                      ? "Copied!"
-                      : `${smartAccountId.slice(0, 4)}...${smartAccountId.slice(-4)}`}
-                  </Text>
-                  {copiedAddress === smartAccountId ? (
-                    <Check aria-hidden="true" className="h-3.5 w-3.5" />
-                  ) : (
-                    <Copy aria-hidden="true" className="h-3.5 w-3.5" />
-                  )}
-                </button>
+                </>
+              ) : (
+                <>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    label="Sign In"
+                    icon={<KeyRound className="h-3.5 w-3.5" />}
+                    isLoading={busyAction === "reconnectWallet"}
+                    isDisabled={
+                      busyAction !== null && busyAction !== "reconnectWallet"
+                    }
+                    onClick={() => void reconnectWalletAction()}
+                  />
+
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    label="Create Wallet"
+                    icon={<Fingerprint className="h-3.5 w-3.5" />}
+                    isLoading={busyAction === "createWallet"}
+                    isDisabled={
+                      busyAction !== null && busyAction !== "createWallet"
+                    }
+                    onClick={() => void createWalletAction()}
+                  />
+                </>
               )}
-
-              <Button
-                variant="secondary"
-                size="sm"
-                label="Sign In"
-                icon={<KeyRound className="h-3.5 w-3.5" />}
-                isLoading={busyAction === "reconnectWallet"}
-                isDisabled={
-                  busyAction !== null && busyAction !== "reconnectWallet"
-                }
-                onClick={() => void reconnectWalletAction()}
-              />
-
-              <Button
-                variant="primary"
-                size="sm"
-                label="Create Wallet"
-                icon={<Fingerprint className="h-3.5 w-3.5" />}
-                isLoading={busyAction === "createWallet"}
-                isDisabled={
-                  busyAction !== null && busyAction !== "createWallet"
-                }
-                onClick={() => void createWalletAction()}
-              />
             </HStack>
           </HStack>
         </VStack>
@@ -628,76 +640,121 @@ export function VeloceShell({
 
               {/* Bottom Stacked Full-Width Pill CTAs */}
               <VStack className="space-y-3 px-5 pb-8 pt-6" width="100%">
-                <button
-                  type="button"
-                  suppressHydrationWarning
-                  disabled={
-                    busyAction !== null && busyAction !== "reconnectWallet"
-                  }
-                  onClick={() => {
-                    setMobileMenuOpen(false);
-                    void reconnectWalletAction();
-                  }}
-                  className="flex w-full items-center justify-center gap-2 rounded-full border border-neutral-300 bg-white py-3 text-sm font-medium text-[#111113] transition hover:bg-neutral-50 disabled:opacity-50"
-                >
-                  <KeyRound className="h-4 w-4" />
-                  <Text as="span" type="inherit">
-                    Sign In
-                  </Text>
-                </button>
+                {isOwnerConnected && smartAccountId ? (
+                  <>
+                    <button
+                      type="button"
+                      suppressHydrationWarning
+                      onClick={() => void copyActiveAccountAddress()}
+                      className="flex w-full items-center justify-center gap-2 rounded-full border border-neutral-300 bg-white py-3 text-sm font-medium text-[#111113] transition hover:bg-neutral-50"
+                    >
+                      {copiedAddress === smartAccountId ? (
+                        <Check className="h-4 w-4 text-emerald-700" />
+                      ) : (
+                        <Copy className="h-4 w-4" />
+                      )}
+                      <Text as="span" type="inherit">
+                        {copiedAddress === smartAccountId
+                          ? "Copied!"
+                          : `Copy Address (${smartAccountId.slice(0, 4)}...${smartAccountId.slice(-4)})`}
+                      </Text>
+                    </button>
 
-                <button
-                  type="button"
-                  suppressHydrationWarning
-                  disabled={
-                    busyAction !== null && busyAction !== "createWallet"
-                  }
-                  onClick={() => {
-                    setMobileMenuOpen(false);
-                    void createWalletAction();
-                  }}
-                  className="flex w-full items-center justify-center gap-2 rounded-full bg-[#111113] py-3 text-sm font-medium text-white transition hover:bg-[#060615] disabled:opacity-50"
-                >
-                  <Fingerprint className="h-4 w-4" />
-                  <Text as="span" type="inherit">
-                    Create Wallet
-                  </Text>
-                </button>
+                    <button
+                      type="button"
+                      suppressHydrationWarning
+                      disabled={busyAction !== null && busyAction !== "signOut"}
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        void signOutAction();
+                      }}
+                      className="flex w-full items-center justify-center gap-2 rounded-full bg-[#111113] py-3 text-sm font-medium text-white transition hover:bg-[#060615] disabled:opacity-50"
+                    >
+                      <LogOut className="h-4 w-4" />
+                      <Text as="span" type="inherit">
+                        Sign Out
+                      </Text>
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      suppressHydrationWarning
+                      disabled={
+                        busyAction !== null && busyAction !== "reconnectWallet"
+                      }
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        void reconnectWalletAction();
+                      }}
+                      className="flex w-full items-center justify-center gap-2 rounded-full border border-neutral-300 bg-white py-3 text-sm font-medium text-[#111113] transition hover:bg-neutral-50 disabled:opacity-50"
+                    >
+                      <KeyRound className="h-4 w-4" />
+                      <Text as="span" type="inherit">
+                        Sign In
+                      </Text>
+                    </button>
+
+                    <button
+                      type="button"
+                      suppressHydrationWarning
+                      disabled={
+                        busyAction !== null && busyAction !== "createWallet"
+                      }
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        void createWalletAction();
+                      }}
+                      className="flex w-full items-center justify-center gap-2 rounded-full bg-[#111113] py-3 text-sm font-medium text-white transition hover:bg-[#060615] disabled:opacity-50"
+                    >
+                      <Fingerprint className="h-4 w-4" />
+                      <Text as="span" type="inherit">
+                        Create Wallet
+                      </Text>
+                    </button>
+                  </>
+                )}
               </VStack>
             </MotionVStack>
           )}
         </AnimatePresence>
 
-        {/* Global Status Notification Banner */}
-        {banner && (
-          <VStack
-            maxWidth={1220}
-            width="100%"
-            paddingInline={4}
-            paddingBlockStart={4}
-            className="mx-auto min-w-0 sm:px-6"
-          >
-            <Banner
-              status={banner.tone === "error" ? "error" : banner.tone}
-              title={banner.title}
-              description={banner.detail}
-              isDismissable
-              dismissLabel="Dismiss"
-              onDismiss={() => setBanner(null)}
-              endContent={
-                banner.txHash ? (
-                  <AstryxLink
-                    href={stellarExpertTxUrl(banner.txHash)}
-                    isExternalLink
-                    weight="medium"
-                  >
-                    View Receipt
-                  </AstryxLink>
-                ) : undefined
-              }
-            />
-          </VStack>
-        )}
+        {/* Global Viewport-Fixed Floating Toast Notification */}
+        <AnimatePresence>
+          {banner && (
+            <MotionVStack
+              key={`${banner.title}-${banner.detail ?? ""}`}
+              initial={{ opacity: 0, y: 16, scale: 0.97 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 12, scale: 0.97 }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+              role="status"
+              aria-live="polite"
+              className="fixed bottom-4 left-4 right-4 z-50 rounded-2xl bg-white shadow-[0_20px_50px_-12px_rgba(17,17,19,0.22)] will-change-transform sm:bottom-5 sm:left-auto sm:right-5 sm:w-[420px]"
+            >
+              <Banner
+                status={banner.tone === "error" ? "error" : banner.tone}
+                title={banner.title}
+                description={banner.detail}
+                isDismissable
+                dismissLabel="Dismiss"
+                onDismiss={() => setBanner(null)}
+                endContent={
+                  banner.txHash ? (
+                    <AstryxLink
+                      href={stellarExpertTxUrl(banner.txHash)}
+                      isExternalLink
+                      weight="medium"
+                    >
+                      View Receipt
+                    </AstryxLink>
+                  ) : undefined
+                }
+              />
+            </MotionVStack>
+          )}
+        </AnimatePresence>
 
         {/* GPU-Accelerated Page Content Transition */}
         <VStack as="main" width="100%" className="flex-1 min-w-0 bg-[#FFFFFF]">
@@ -741,8 +798,8 @@ export function VeloceShell({
                   type="inherit"
                   className="max-w-xs text-sm leading-relaxed text-[#A1A1AA]"
                 >
-                  Non-custodial passkey smart accounts &amp; policy-bounded
-                  sessions on Stellar.
+                  Non-custodial passkey smart accounts &amp; on-chain spending
+                  limits on Stellar.
                 </Text>
 
                 <HStack align="center" gap={3} paddingBlockStart={1}>
@@ -815,25 +872,25 @@ export function VeloceShell({
                       href="/wallet"
                       className="text-sm text-[#A1A1AA] transition hover:text-white no-underline"
                     >
-                      Passkey Wallet &amp; Vault
-                    </NextLink>
-                    <NextLink
-                      href="/transfers"
-                      className="text-sm text-[#A1A1AA] transition hover:text-white no-underline"
-                    >
-                      Cross-Chain &amp; Fiat
+                      Wallet &amp; Vault
                     </NextLink>
                     <NextLink
                       href="/policy"
                       className="text-sm text-[#A1A1AA] transition hover:text-white no-underline"
                     >
-                      Policy Engine
+                      Spending Limits
                     </NextLink>
                     <NextLink
-                      href="/sessions"
+                      href="/transfers"
                       className="text-sm text-[#A1A1AA] transition hover:text-white no-underline"
                     >
-                      Sessions Lab
+                      Send &amp; Receive
+                    </NextLink>
+                    <NextLink
+                      href="/activity"
+                      className="text-sm text-[#A1A1AA] transition hover:text-white no-underline"
+                    >
+                      Activity
                     </NextLink>
                   </VStack>
                 </VStack>
@@ -860,10 +917,10 @@ export function VeloceShell({
                       Gasless Relayer
                     </NextLink>
                     <NextLink
-                      href="/sessions"
+                      href="/activity"
                       className="text-sm text-[#A1A1AA] transition hover:text-white no-underline"
                     >
-                      Guardrail Proofs
+                      Network Verification
                     </NextLink>
                   </VStack>
                 </VStack>

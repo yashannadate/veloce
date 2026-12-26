@@ -11,6 +11,7 @@ import {
   Fingerprint,
   Globe,
   KeyRound,
+  Landmark,
   Lock,
   ScanFace,
   Shield,
@@ -47,86 +48,92 @@ interface ShowcaseItem {
 const SHOWCASE_ITEMS: ShowcaseItem[] = [
   {
     id: 0,
-    title: "Biometric Passkeys",
+    title: "Wallet & Vault",
     description:
-      "Hardware-backed WebAuthn P-256 passkeys create and recover Stellar smart accounts with zero seed phrases.",
+      "Hardware-backed WebAuthn passkeys create and recover Stellar smart accounts with separated savings vaults and zero seed phrases.",
     route: "/wallet",
-    ctaLabel: "Open Passkey Wallet",
+    ctaLabel: "Open Wallet & Vault",
     icon: "passkey",
   },
   {
     id: 1,
-    title: "Cross-Chain & Fiat Ramps",
+    title: "Send & Receive",
     description:
-      "Move USDC from Stellar to Base Sepolia with zero XLM, pay network fees in USDC, and receive via one-time private stealth addresses.",
+      "Move USDC from Stellar to any Base Sepolia wallet with zero XLM and optional one-time stealth privacy.",
     route: "/transfers",
-    ctaLabel: "Open Cross-Chain & Fiat",
+    ctaLabel: "Open Send & Receive",
     icon: "rails",
   },
   {
     id: 2,
-    title: "On-Chain Policy Engine",
+    title: "Spending Limits",
     description:
-      "Lock every session key with cumulative USDC caps, strict destination targeting, and automatic ledger expiry.",
+      "Govern every transfer with programmable daily USDC limits, approved contacts, and one-tap on-chain pause controls.",
     route: "/policy",
-    ctaLabel: "Open Policy Engine",
+    ctaLabel: "Open Spending Limits",
     icon: "policy",
   },
   {
     id: 3,
-    title: "Automated Sessions",
+    title: "Activity",
     description:
-      "Execute prompt-free vault deposits under enforced limits while blocking wrong recipients and approval bypasses.",
-    route: "/sessions",
-    ctaLabel: "Open Sessions Lab",
+      "Review every deposit, cross-chain send, and limit change with live Stellar & Base Sepolia verification.",
+    route: "/activity",
+    ctaLabel: "Open Activity",
     icon: "sessions",
   },
 ];
 
 const APPROACH_PILLARS = [
   {
-    title: "Biometric Passkey Smart Accounts",
+    title: "Create Wallets Instantly",
     description:
-      "Zero-seed WebAuthn P-256 passkey custody paired with sponsored execution up to 2.0 XLM per transaction.",
+      "Onboard users in seconds with Face ID, Touch ID, or device PIN - zero seed phrases, zero extensions, and zero gas fees.",
     icon: Fingerprint,
   },
   {
-    title: "Contract-Enforced Spending Guardrails",
+    title: "Protect Savings in Vaults",
     description:
-      "Dual smart-account context rules pairing a bounded session key with RecipientCapPolicy—locking USDC transfer() strictly to DemoVault.",
-    icon: ShieldCheck,
+      "Separate everyday spending funds from locked vault savings that only your biometric passkey can withdraw.",
+    icon: Landmark,
   },
   {
-    title: "Multi-Rail Bridge & Anchor Discovery",
+    title: "Move USDC Across Chains",
     description:
-      "Atomic VeloceRouter and FeeForwarder USDC bridging from Stellar to Base Sepolia with one-time stealth receiving and live Stellar anchor discovery.",
+      "Send USDC from Stellar to any Base Sepolia wallet with zero XLM required and one-tap stealth privacy.",
     icon: Globe,
+  },
+  {
+    title: "Enforce Spending Limits",
+    description:
+      "Govern every transfer with programmable daily caps and approved contact rules enforced directly on-chain.",
+    icon: ShieldCheck,
   },
 ];
 
 const WORKSPACE_DIRECTORY = [
   {
-    title: "Passkey Wallet & Vault",
+    title: "Wallet & Vault",
     description:
       "Create or reconnect passkey wallets, inspect spendable vs. vaulted USDC balances, withdraw directly as owner, and renew persistent storage.",
     href: "/wallet",
-    cta: "Open Passkey Wallet",
+    cta: "Open Wallet & Vault",
     icon: Wallet,
   },
   {
-    title: "Sessions & Guardrail Lab",
+    title: "Spending Limits",
     description:
-      "Trigger prompt-free automated vault deposits under active policy caps or simulate blocked attack vectors live.",
-    href: "/sessions",
-    cta: "Open Sessions Lab",
+      "Set daily USDC spending caps and approved-contact limits enforced on-chain with instant one-tap pause.",
+    href: "/policy",
+    cta: "Open Spending Limits",
     icon: Zap,
   },
   {
-    title: "Cross-Chain & Fiat Deposit",
+    title: "Send & Receive",
     description:
-      "Look up cross-chain Circle burn attestations, check anchor partner readiness, and preview direct smart-account funding routes.",
+      "Send USDC from Stellar directly to any Base Sepolia wallet with zero XLM or enable one-time stealth privacy.",
     href: "/transfers",
-    cta: "Open Cross-Chain & Fiat",
+    cta: "Open Send & Receive",
     icon: Activity,
   },
 ];
@@ -134,19 +141,19 @@ const WORKSPACE_DIRECTORY = [
 const SECURITY_METRICS = [
   {
     value: "$0 User XLM",
-    label: "Up to 2.0 XLM relayer sponsorship per transaction",
+    label: "Sponsored gas execution for every user action",
   },
   {
     value: "~5s Finality",
     label: "Deterministic Stellar Testnet ledger settlement",
   },
   {
-    value: "Fail-Closed",
-    label: "On-chain __check_auth rejects any policy violation",
+    value: "Daily Caps",
+    label: "Fail-closed on-chain verification rejects any policy violation",
   },
   {
     value: "100% Non-Custodial",
-    label: "Passkey ownership with instant kill-switch revocation",
+    label: "Passkey ownership with instant one-tap pause controls",
   },
 ];
 
@@ -312,7 +319,7 @@ export default function HomePage() {
             align="center"
             width="100%"
           >
-            {/* Left Column — Privy / Unifold Editorial Typography */}
+            {/* Left Column - Privy / Unifold Editorial Typography */}
             <VStack gap={5} align="start" width="100%">
               <MotionVStack
                 initial={{ opacity: 0, y: -8 }}
@@ -399,25 +406,19 @@ export default function HomePage() {
                 <HStack gap={3} align="center" className="flex-wrap pt-1">
                   <VStack className="veloce-indigo">
                     <Button
+                      as={Link}
+                      href="/wallet"
                       variant="primary"
                       size="lg"
                       label="Get started"
                       endContent={<ArrowRight className="h-4 w-4" />}
-                      onClick={() => openModal("passkey")}
                     />
                   </VStack>
-                  <Button
-                    as={Link}
-                    href="/policy"
-                    variant="secondary"
-                    size="lg"
-                    label="Configure policy"
-                  />
                 </HStack>
               </MotionVStack>
             </VStack>
 
-            {/* Right Column — Privy + Unifold Atmospheric Product Collage */}
+            {/* Right Column - Privy + Unifold Atmospheric Product Collage */}
             <MotionVStack
               ref={heroStageRef}
               initial={{ opacity: 0, scale: 0.97 }}
@@ -849,14 +850,14 @@ export default function HomePage() {
               level={2}
               className="text-3xl font-normal leading-[1.12] tracking-[-0.03em] text-[#111113] sm:text-4xl"
             >
-              Verifiable custody, bounded sessions,{" "}
+              One platform for every wallet,{" "}
               <Text as="span" type="inherit" className="text-neutral-400">
-                and unified funding
+                vault, and cross-chain payment
               </Text>
             </Heading>
           </VStack>
 
-          <Grid columns={{ minWidth: 260, max: 3 }} gap={6} width="100%">
+          <Grid columns={{ minWidth: 240, max: 4 }} gap={5} width="100%">
             {APPROACH_PILLARS.map((pillar) => {
               const Icon = pillar.icon;
               return (
@@ -978,7 +979,7 @@ export default function HomePage() {
                 })}
               </VStack>
 
-              {/* Right Soft Lavender Showcase Stage — Real Veloce Web App Cards */}
+              {/* Right Soft Lavender Showcase Stage - Real Veloce Web App Cards */}
               <VStack
                 width="100%"
                 className="veloce-grid-bg overflow-hidden rounded-3xl border border-[#E6E4F0] bg-[#F4F3F8] p-5 sm:p-8"
@@ -1102,7 +1103,11 @@ export default function HomePage() {
                             justify="center"
                             className="rounded-lg bg-[#111113] px-3 py-1.5 text-white"
                           >
-                            <Text as="span" size="xsm" weight="medium">
+                            <Text
+                              as="span"
+                              type="inherit"
+                              className="text-xs font-medium text-white"
+                            >
                               Send Money
                             </Text>
                           </VStack>
@@ -1111,8 +1116,12 @@ export default function HomePage() {
                             justify="center"
                             className="rounded-lg px-3 py-1.5 text-[#475569]"
                           >
-                            <Text as="span" size="xsm" weight="medium">
-                              Private Inbox
+                            <Text
+                              as="span"
+                              type="inherit"
+                              className="text-xs font-medium text-[#475569]"
+                            >
+                              Receive Privately
                             </Text>
                           </VStack>
                         </Grid>
@@ -1162,7 +1171,7 @@ export default function HomePage() {
                             href="/transfers"
                             className="text-xs font-medium text-[#5E5CE6] hover:underline"
                           >
-                            Open Transfers →
+                            Open Send &amp; Receive →
                           </Link>
                         </HStack>
                       </VStack>
@@ -1180,22 +1189,22 @@ export default function HomePage() {
                           <HStack align="center" gap={2}>
                             <ShieldCheck className="h-5 w-5 text-[#5E5CE6]" />
                             <Text size="sm" weight="semibold" className="text-[#111113]">
-                              RecipientCapPolicy Active
+                              Daily Spending Limit Active
                             </Text>
                           </HStack>
                           <Badge variant="info" label={`~${remainingHours}h Remaining`} />
                         </HStack>
 
                         <HStack gap={2} wrap="wrap">
-                          <Badge variant="purple" label="Vault-Locked • Transfers Only" />
-                          <Badge variant="error" label="Approvals Blocked" />
+                          <Badge variant="purple" label="Approved Contacts Only" />
+                          <Badge variant="error" label="Open Approvals Blocked" />
                         </HStack>
 
                         <Card variant="muted" className="border-[#ECEEF2] bg-[#F7F6FA] p-4">
                           <VStack gap={2} width="100%">
                             <HStack align="center" justify="between" width="100%">
                               <Text size="xsm" className="text-[#475569]">
-                                Cumulative Spend
+                                Daily Allowance Used
                               </Text>
                               <Text
                                 size="xsm"
@@ -1219,7 +1228,7 @@ export default function HomePage() {
                           href="/policy"
                           variant="destructive"
                           size="sm"
-                          label="Revoke All Session Access"
+                          label="Pause Spending Limit"
                           icon={<ShieldAlert className="h-3.5 w-3.5" />}
                           width="100%"
                         />
@@ -1230,9 +1239,9 @@ export default function HomePage() {
                       <VStack gap={3} width="100%">
                         <HStack align="center" justify="between" width="100%">
                           <Text size="sm" weight="semibold" className="text-[#111113]">
-                            Session &amp; Guardrail Lab
+                            Activity &amp; Network Verification
                           </Text>
-                          <Badge variant="success" label="Zero Prompts" />
+                          <Badge variant="success" label="Live History" />
                         </HStack>
 
                         <Card variant="muted" className="border-[#ECEEF2] bg-[#F7F6FA] p-3.5">
@@ -1240,36 +1249,33 @@ export default function HomePage() {
                             <HStack align="center" gap={2}>
                               <CheckCircle2 className="h-4 w-4 text-[#059669]" />
                               <Text size="xsm" weight="medium" className="text-[#111113]">
-                                Instant Session Deposit (2.00 USDC → DemoVault)
+                                Sent to Base Sepolia 0x74...f44e
                               </Text>
                             </HStack>
-                            <Badge variant="success" label="Verified" />
+                            <Badge variant="success" label="Completed" />
                           </HStack>
                         </Card>
 
-                        <Card variant="muted" className="border-[#ECEEF2] bg-[#FEF3F2] p-3.5">
+                        <Card variant="muted" className="border-[#ECEEF2] bg-[#F7F6FA] p-3.5">
                           <HStack align="center" justify="between" wrap="wrap" gap={2} width="100%">
                             <HStack align="center" gap={2}>
-                              <ShieldAlert className="h-4 w-4 text-[#D92D20]" />
+                              <CheckCircle2 className="h-4 w-4 text-[#059669]" />
                               <Text size="xsm" weight="medium" className="text-[#111113]">
-                                Unauthorized Recipient Transfer
+                                Received Testnet USDC (+$25.00)
                               </Text>
                             </HStack>
-                            <Badge variant="error" label="Blocked On-Chain" />
+                            <Badge variant="success" label="Completed" />
                           </HStack>
                         </Card>
 
-                        <Card variant="muted" className="border-[#ECEEF2] bg-[#FEF3F2] p-3.5">
-                          <HStack align="center" justify="between" wrap="wrap" gap={2} width="100%">
-                            <HStack align="center" gap={2}>
-                              <ShieldAlert className="h-4 w-4 text-[#D92D20]" />
-                              <Text size="xsm" weight="medium" className="text-[#111113]">
-                                Token approve() Bypass
-                              </Text>
-                            </HStack>
-                            <Badge variant="error" label="Blocked On-Chain" />
-                          </HStack>
-                        </Card>
+                        <Button
+                          as={Link}
+                          href="/activity"
+                          variant="secondary"
+                          size="sm"
+                          label="Open Activity"
+                          width="100%"
+                        />
                       </VStack>
                     )}
                   </VStack>
@@ -1626,9 +1632,9 @@ export default function HomePage() {
 
             {/* Row 2: 3 Equal Visual Cards */}
             <VStack width="100%" className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-              {/* Card 3 (lg:col-span-4): Execute agentic payments */}
+              {/* Card 3 (lg:col-span-4): Enforce daily spending limits */}
               <Link
-                href="/sessions"
+                href="/policy"
                 className="group block overflow-hidden rounded-3xl border border-indigo-100/80 bg-[#EEF0FB] p-6 transition hover:-translate-y-0.5 lg:col-span-4 no-underline"
               >
                 <VStack gap={5} justify="between" className="h-full">
@@ -1637,37 +1643,58 @@ export default function HomePage() {
                       level={3}
                       className="text-lg font-medium tracking-[-0.02em] text-[#111113]"
                     >
-                      Execute agentic payments
+                      Enforce daily spending limits
                     </Heading>
                     <Text size="sm" className="leading-relaxed text-[#475569]">
-                      Issue narrow session keys to AI agents and automated workflows
-                      with strict cumulative USDC ceilings.
+                      Cap daily USDC spending and approved contacts with strict
+                      on-chain protection and one-tap pause.
                     </Text>
                   </VStack>
 
-                  {/* Taller CLI Snippet Card with Blinking Indigo Cursor */}
+                  {/* Clean On-Chain Limit Verification Summary Card */}
                   <VStack
-                    gap={2}
+                    gap={3}
                     justify="center"
-                    className="mt-auto min-h-[155px] rounded-2xl border border-indigo-100/80 bg-white p-4 font-mono text-[11px] leading-relaxed shadow-xs"
+                    className="mt-auto min-h-[155px] rounded-2xl border border-indigo-100/80 bg-white p-4 shadow-xs"
                   >
-                    <Text as="span" type="inherit" className="text-[#111113]">
-                      $ veloce session execute --to vault --usdc 2.00
-                    </Text>
-                    <Text as="span" type="inherit" className="text-emerald-700">
-                      ✓ RecipientCapPolicy verified
-                    </Text>
-                    <Text as="span" type="inherit" className="text-[#5E5CE6]">
-                      ✓ Gas sponsored (0.00 XLM user fee)
+                    <HStack align="center" justify="between" width="100%">
+                      <Text size="xsm" weight="semibold" className="text-[#111113]">
+                        Daily Spending Guardrail
+                      </Text>
                       <Text
                         as="span"
                         type="inherit"
-                        aria-hidden="true"
-                        className="ml-1.5 inline-block h-3.5 w-1.5 animate-pulse bg-[#5E5CE6] align-middle"
+                        className="inline-flex items-center rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-700"
                       >
-                        {" "}
+                        Active
                       </Text>
-                    </Text>
+                    </HStack>
+                    <HStack
+                      align="center"
+                      justify="between"
+                      width="100%"
+                      className="rounded-xl bg-[#F7F6FA] px-3 py-2 text-xs text-[#475569]"
+                    >
+                      <Text as="span" type="inherit">
+                        Daily Cap
+                      </Text>
+                      <Text as="span" type="inherit" className="font-semibold text-[#111113] tabular-nums">
+                        $25.00 USDC
+                      </Text>
+                    </HStack>
+                    <HStack
+                      align="center"
+                      justify="between"
+                      width="100%"
+                      className="rounded-xl bg-[#F7F6FA] px-3 py-2 text-xs text-[#475569]"
+                    >
+                      <Text as="span" type="inherit">
+                        One-Tap Pause
+                      </Text>
+                      <Text as="span" type="inherit" className="font-medium text-[#5E5CE6]">
+                        1 Passkey Prompt
+                      </Text>
+                    </HStack>
                   </VStack>
                 </VStack>
               </Link>
@@ -1686,8 +1713,8 @@ export default function HomePage() {
                       Protect DeFi &amp; savings vaults
                     </Heading>
                     <Text size="sm" className="leading-relaxed text-[#475569]">
-                      Isolate automated deposits from unrestricted token approvals via
-                      strict transfer-only rule verification.
+                      Separate everyday balances from locked vault savings with
+                      strict transfer-only protection.
                     </Text>
                   </VStack>
 
@@ -1710,7 +1737,7 @@ export default function HomePage() {
                         type="inherit"
                         className="inline-flex items-center rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] font-medium text-white/90"
                       >
-                        DemoVault
+                        Protected Vault
                       </Text>
                     </HStack>
 

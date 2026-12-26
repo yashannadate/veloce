@@ -12,9 +12,23 @@ const inter = Inter({
 });
 
 export const metadata: Metadata = {
-  title: "Veloce — Passkey Smart Wallets & Spending Guardrails",
+  title:
+    "Veloce - Passkey smart wallets, cross-chain transfers, and guardrails.",
   description:
-    "Biometric smart wallets, non-custodial spending policies, and automated USDC settlement built for Stellar.",
+    "Non-custodial passkey smart wallet infrastructure on Stellar for gasless cross-chain USDC transfers, protected vaults, stealth payments, and on-chain spending guardrails.",
+  openGraph: {
+    title:
+      "Veloce - Passkey smart wallets, cross-chain transfers, and guardrails.",
+    description:
+      "Non-custodial passkey smart wallet infrastructure on Stellar for gasless cross-chain USDC transfers, protected vaults, stealth payments, and on-chain spending guardrails.",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title:
+      "Veloce - Passkey smart wallets, cross-chain transfers, and guardrails.",
+    description:
+      "Non-custodial passkey smart wallet infrastructure on Stellar for gasless cross-chain USDC transfers, protected vaults, stealth payments, and on-chain spending guardrails.",
+  },
 };
 
 export default function RootLayout({

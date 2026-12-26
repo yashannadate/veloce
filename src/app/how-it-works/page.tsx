@@ -56,35 +56,35 @@ const LIFECYCLE_STEPS: LifecycleStep[] = [
     label: "2. Policy-Protected Vault",
     headline: "Lock spending rules into an on-chain firewall",
     plainEnglish:
-      "Before any automation runs, your passkey authorizes a policy setting the maximum cumulative USDC limit, strict vault destination, and expiration timer.",
+      "Before any automated transfer runs, your passkey locks a daily USDC spending cap, protected vault destination, and automatic expiration timer.",
     underTheHood:
-      "Dual smart-account context rules pair an Ed25519 session signer with RecipientCapPolicy—restricting USDC transfers strictly to DemoVault within max_cap before expiry.",
+      "Smart-account rules lock USDC transfers strictly to your Protected Vault within your chosen daily limit before expiry.",
     zeroGasReason:
-      "Policy installation and owner kill-switch revocations are gas-sponsored with $0.00 User XLM.",
+      "Spending limit setup and pause actions are gas-sponsored with $0.00 User XLM.",
     activeNode: 1,
   },
   {
     id: 2,
-    label: "3. Zero-Prompt Automated Sessions",
-    headline: "Execute instant deposits while blocking unauthorized calls",
+    label: "3. Protected Vault Execution",
+    headline: "Execute protected deposits while blocking unauthorized calls",
     plainEnglish:
-      "Approved vault deposits execute in one click with zero biometric popups, while transfers to wrong recipients or token approvals fail immediately on-chain.",
+      "Approved vault deposits execute within your daily cap, while transfers to wrong recipients or token approvals fail immediately on-chain.",
     underTheHood:
-      "During validation, the smart account and RecipientCapPolicy verify every parameter before funds move. Violations fail closed so balances and remaining caps stay intact.",
+      "During validation, your smart account verifies every transfer parameter on-chain before funds move. Violations fail closed so balances and remaining limits stay intact.",
     zeroGasReason:
-      "Session-signed deposits are relayed cleanly for $0.00 User XLM, and you can revoke access anytime with your passkey.",
+      "Protected deposits are relayed cleanly for $0.00 User XLM, and you can pause limits anytime with one passkey tap.",
     activeNode: 2,
   },
   {
     id: 3,
     label: "4. Cross-Chain & Stealth USDC Rails",
-    headline: "Bridge Stellar USDC to one-time Base Sepolia stealth addresses",
+    headline: "Send Stellar USDC to any Base Sepolia wallet or one-time stealth address",
     plainEnglish:
-      "Send USDC from Stellar to Base Sepolia with zero XLM—optionally paying a small service fee in USDC—and receive privately via one-time addresses unlocked locally.",
+      "Send USDC from Stellar to Base Sepolia with zero XLM - optionally paying a small service fee in USDC - and receive privately via one-time addresses unlocked locally.",
     underTheHood:
       "VeloceRouter atomically pulls USDC and calls Circle TokenMessengerMinter (CCTP), FeeForwarder collects optional USDC service fees with signed quotes, and client-side secp256k1 stealth keys derive one-time 0x... claim addresses.",
     zeroGasReason:
-      "Every Stellar cross-chain transaction is relayed with $0.00 User XLM—either free sponsored or paid via an application-level USDC service fee.",
+      "Every Stellar cross-chain transaction is relayed with $0.00 User XLM - either free sponsored or paid via an application-level USDC service fee.",
     activeNode: 3,
   },
 ];
@@ -111,7 +111,7 @@ const FIREWALL_SCENARIOS: Record<FirewallScenarioId, FirewallScenario> = {
       {
         label: "Transfers Only",
         passed: true,
-        detail: "Call matches direct USDC transfer — not an open approval",
+        detail: "Call matches direct USDC transfer - not an open approval",
       },
       {
         label: "Vault-Locked",
@@ -140,7 +140,7 @@ const FIREWALL_SCENARIOS: Record<FirewallScenarioId, FirewallScenario> = {
       {
         label: "Vault-Locked",
         passed: false,
-        detail: "Destination mismatch — blocked atomically inside __check_auth",
+        detail: "Destination mismatch - blocked atomically on-chain",
       },
       {
         label: "Balance & Cap Preserved",
@@ -177,8 +177,8 @@ const FIREWALL_SCENARIOS: Record<FirewallScenarioId, FirewallScenario> = {
 
 const PIPELINE_NODES = [
   { label: "Biometric Passkey Wallet", icon: Fingerprint },
-  { label: "RecipientCapPolicy Vault", icon: ShieldCheck },
-  { label: "Zero-Prompt Sessions", icon: KeyRound },
+  { label: "Protected Spending Vault", icon: ShieldCheck },
+  { label: "Protected Spending Limits", icon: KeyRound },
   { label: "VeloceRouter · Stealth Rails", icon: Globe },
 ];
 
@@ -202,7 +202,7 @@ export default function HowItWorksPage() {
 
   return (
     <VeloceShell>
-      {/* Section A — Hero */}
+      {/* Section A - Hero */}
       <VStack as="section" width="100%" className="bg-white py-14 sm:py-20">
         <VStack
           gap={6}
@@ -223,7 +223,7 @@ export default function HowItWorksPage() {
 
           <Text className="max-w-2xl text-base leading-relaxed text-[#475569] sm:text-lg">
             See how biometric passkeys, gas sponsorship, and smart-contract
-            spending guardrails work together—even if you are completely new to
+            spending guardrails work together - even if you are completely new to
             wallets and smart accounts.
           </Text>
 
@@ -239,16 +239,16 @@ export default function HowItWorksPage() {
             </VStack>
             <Button
               as={Link}
-              href="/sessions"
+              href="/policy"
               variant="secondary"
               size="lg"
-              label="Open Sessions Lab"
+              label="Open Spending Limits"
             />
           </HStack>
         </VStack>
       </VStack>
 
-      {/* Section B — Interactive 4-Step Transaction Lifecycle */}
+      {/* Section B - Interactive 4-Step Transaction Lifecycle */}
       <VStack
         as="section"
         width="100%"
@@ -483,7 +483,7 @@ export default function HowItWorksPage() {
         </VStack>
       </VStack>
 
-      {/* Section C — Interactive "Try the Security Firewall" Sandbox */}
+      {/* Section C - Interactive "Try the Security Firewall" Sandbox */}
       <VStack as="section" width="100%" className="bg-white py-16 sm:py-20">
         <VStack
           gap={8}
@@ -661,7 +661,7 @@ export default function HowItWorksPage() {
         </VStack>
       </VStack>
 
-      {/* Section D — 3-Card Architecture Summary + Bottom CTA */}
+      {/* Section D - 3-Card Architecture Summary + Bottom CTA */}
       <VStack
         as="section"
         width="100%"
@@ -686,7 +686,7 @@ export default function HowItWorksPage() {
                 </Heading>
                 <Text size="sm" className="leading-relaxed text-[#475569]">
                   Private biometric material stays inside your device hardware
-                  enclave—never stored on Veloce servers.
+                  enclave - never stored on Veloce servers.
                 </Text>
               </VStack>
             </Card>
@@ -746,8 +746,8 @@ export default function HowItWorksPage() {
                   Ready to test the real Stellar Testnet flow?
                 </Heading>
                 <Text size="sm" className="text-[#A1A1AA]">
-                  Create a passkey smart wallet in Passkey Wallet &amp; Vault or
-                  lock your first spending cap in the Policy Engine.
+                  Create a passkey smart wallet in Wallet &amp; Vault or
+                  configure your first daily cap in Spending Limits.
                 </Text>
               </VStack>
 
@@ -758,7 +758,7 @@ export default function HowItWorksPage() {
                     href="/wallet"
                     variant="primary"
                     size="lg"
-                    label="Open Passkey Wallet"
+                    label="Open Wallet & Vault"
                     endContent={<ArrowRight className="h-4 w-4" />}
                   />
                 </VStack>
@@ -768,7 +768,7 @@ export default function HowItWorksPage() {
                     href="/policy"
                     variant="secondary"
                     size="lg"
-                    label="Open Policy Engine"
+                    label="Open Spending Limits"
                   />
                 </VStack>
               </HStack>
