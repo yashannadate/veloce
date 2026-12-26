@@ -387,10 +387,9 @@ export default function HomePage() {
                 className="will-change-transform"
               >
                 <Text className="max-w-xl text-base leading-relaxed text-[#475569] sm:text-lg">
-                  Spin up zero-gas passkey wallets on Stellar, run 1-tap
-                  USDC &lt;-&gt; XLM DEX swaps, route Circle CCTP USDC across
-                  Base, Ethereum, Arbitrum, Optimism, and Polygon, and protect
-                  funds under fail-closed on-chain guardrails.
+                  Spin up zero-gas passkey wallets on Stellar, swap USDC and
+                  XLM in one tap, move funds across chains, and protect savings
+                  under fail-closed guardrails.
                 </Text>
               </MotionVStack>
 

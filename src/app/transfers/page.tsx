@@ -1124,7 +1124,7 @@ export default function SendAndReceivePage() {
               as="p"
               className="max-w-lg leading-relaxed text-[#475569]"
             >
-              Send USDC from Stellar directly to any Base Sepolia wallet - zero XLM required - with optional one-time stealth privacy.
+              Send USDC from Stellar directly to any supported EVM wallet - zero XLM required - with optional one-time stealth privacy.
             </Text>
           </VStack>
 
@@ -1320,17 +1320,17 @@ export default function SendAndReceivePage() {
                   {/* Single Standard 0x... Recipient Input + Private Stealth Delivery Toggle */}
                   <VStack gap={3} width="100%">
                     <TextInput
-                      label="Recipient Wallet Address (Base Sepolia 0x...)"
+                      label={`Recipient Wallet Address (${selectedChain.label} 0x...)`}
                       value={routerRecipient}
                       onChange={setRouterRecipient}
-                      placeholder="Enter any Base Sepolia 0x... wallet address"
+                      placeholder="Enter any 0x... wallet address"
                       inputMode="text"
                       width="100%"
                     />
 
                     {isRecipientInvalid && (
                       <Text size="xsm" className="text-rose-600">
-                        Enter a valid 42-character Base Sepolia address starting with 0x.
+                        Enter a valid 42-character {selectedChain.label} address starting with 0x.
                       </Text>
                     )}
 
@@ -1344,7 +1344,7 @@ export default function SendAndReceivePage() {
                         description={
                           stealthEnabled
                             ? "Converts destination into a fresh one-time 0x stealth address so observers cannot link this payment to the recipient's main wallet."
-                            : "Delivers USDC directly to the recipient's standard Base Sepolia 0x address in ~15-20s - no claiming or token import required."
+                            : `Delivers USDC directly to the recipient's ${selectedChain.label} 0x address in ~15-20s - no claiming or token import required.`
                         }
                         value={stealthEnabled}
                         onChange={setStealthEnabled}

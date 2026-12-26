@@ -1,5 +1,7 @@
 # Veloce
 
+[![Veloce CI](https://github.com/yashannadate/veloce/actions/workflows/ci.yml/badge.svg)](https://github.com/yashannadate/veloce/actions/workflows/ci.yml)
+
 **Non-Custodial WebAuthn Passkey Smart Accounts on Stellar (`$0.00 User XLM`), On-Chain Spending Guardrails, Protected Vaults, Bidirectional `USDC <-> XLM` Stellar DEX Swaps, Multi-Chain Circle CCTP USDC Rails with Auto-Settled Base Sepolia Delivery, and Extension-Free Stealth Claiming.**
 
 Built for **Stellar Hacks: Full Orbit - 2026**.

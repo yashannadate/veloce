@@ -225,24 +225,25 @@ export function VeloceShell({
             align="center"
             justify="between"
             width="100%"
-            className="h-14 px-4 md:hidden"
+            gap={2}
+            className="h-14 px-3 sm:px-4 md:hidden"
           >
             <NextLink
               href="/"
               onClick={() => setMobileMenuOpen(false)}
               className="no-underline shrink-0"
             >
-              <VeloceLogo variant="accent" height={22} />
+              <VeloceLogo variant="accent" height={20} />
             </NextLink>
 
-            <HStack align="center" gap={2} className="shrink-0">
+            <HStack align="center" gap={1.5} className="min-w-0 shrink-0">
               {isOwnerConnected && smartAccountId && (
                 <button
                   type="button"
                   onClick={() => void copyActiveAccountAddress()}
                   aria-label="Copy active Passkey Wallet address"
                   title="Copy wallet address"
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#E9E9EE] bg-[#F7F7FA] px-2.5 py-1 text-[11px] font-medium text-[#111113] transition hover:border-[#5E5CE6]/40 hover:bg-[#F4F3F8] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5E5CE6] focus-visible:ring-offset-2"
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[#E9E9EE] bg-[#F7F7FA] px-2 py-1 text-[11px] font-medium text-[#111113] transition hover:border-[#5E5CE6]/40 hover:bg-[#F4F3F8] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5E5CE6] focus-visible:ring-offset-2"
                 >
                   <StatusDot
                     variant="success"
@@ -268,7 +269,7 @@ export function VeloceShell({
                 aria-label="Toggle navigation menu"
                 aria-expanded={mobileMenuOpen}
                 onClick={() => setMobileMenuOpen((prev) => !prev)}
-                className="flex h-9 w-9 items-center justify-center rounded-full border border-neutral-200 bg-white text-[#111113] transition hover:bg-neutral-50"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-neutral-200 bg-white text-[#111113] transition hover:bg-neutral-50"
               >
                 {mobileMenuOpen ? (
                   <X className="h-4 w-4" />
@@ -284,13 +285,13 @@ export function VeloceShell({
             align="center"
             justify="between"
             gap={2}
-            paddingInline={6}
+            paddingInline={4}
             paddingBlock={3}
             maxWidth={1220}
             width="100%"
-            className="mx-auto hidden min-w-0 md:flex"
+            className="mx-auto hidden min-w-0 md:flex md:px-6"
           >
-            <HStack align="center" gap={6} className="min-w-0">
+            <HStack align="center" gap={4} className="min-w-0 lg:gap-6">
               <NextLink href="/" className="no-underline shrink-0">
                 <VeloceLogo variant="accent" height={24} />
               </NextLink>
@@ -422,7 +423,7 @@ export function VeloceShell({
             </HStack>
 
             {/* Desktop Right Action Pills */}
-            <HStack align="center" gap={2} className="min-w-0 shrink-0">
+            <HStack align="center" gap={1.5} className="min-w-0 shrink-0 lg:gap-2">
               {isOwnerConnected && smartAccountId ? (
                 <>
                   <button
@@ -430,7 +431,7 @@ export function VeloceShell({
                     onClick={() => void copyActiveAccountAddress()}
                     aria-label="Copy active Passkey Wallet address"
                     title="Copy wallet address"
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#E9E9EE] bg-[#F7F7FA] px-3 py-1.5 text-xs font-medium text-[#111113] transition hover:border-[#5E5CE6]/40 hover:bg-[#F4F3F8] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5E5CE6] focus-visible:ring-offset-2"
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#E9E9EE] bg-[#F7F7FA] px-2.5 py-1.5 text-xs font-medium text-[#111113] transition hover:border-[#5E5CE6]/40 hover:bg-[#F4F3F8] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5E5CE6] focus-visible:ring-offset-2"
                   >
                     <StatusDot
                       variant="success"
